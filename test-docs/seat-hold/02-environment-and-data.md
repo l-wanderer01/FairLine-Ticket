@@ -4,7 +4,7 @@
 
 - [ ] 코드 커밋, JDK 21, Gradle, Redis/PostgreSQL 버전 기록.
 - [ ] 테스트 전용 Redis와 PostgreSQL 사용. 운영 데이터·서비스와 연결하지 않음.
-- [ ] 스키마 및 데이터 초기화 스크립트 준비. 현재 Compose의 init.sql은 누락되어 있음.
+- [ ] 스키마 및 데이터 초기화 스크립트 준비. Compose의 [init.sql](../../infra/postgres/init.sql)은 시연용 초기 데이터이므로 아래 fixture 계약에 맞는 데이터 준비·초기화를 별도로 구성.
 - [ ] test 프로필 준비: DB/Redis 주소, 테스트 JWT·내부 API 토큰, 외부 의존성 설정.
 - [ ] 스케줄러·Kafka 리스너가 테스트 데이터를 바꾸지 않도록 1차에서 격리. 비활성화 방법 또는 대체 구성은 구현 후 기록.
 - [ ] 실제 Redis Lua와 PostgreSQL 네이티브 쿼리를 실행하는 통합 테스트 구성. Testcontainers 권장, 현재 추가되어 있지 않음.

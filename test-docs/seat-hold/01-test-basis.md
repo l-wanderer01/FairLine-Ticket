@@ -51,4 +51,4 @@ INV-06의 HOLDING 유효 기준은 DB 기준 시각에서 `expires_at > now`다.
 
 ## 기존 테스트와 준비 공백
 
-RedisLockRepositoryTest는 Mockito 기반 stale 참조 정리 2건이며 Lua·TTL·경쟁을 실행하지 않는다. ticketing-service의 기존 테스트는 팬 점수 테스트이며 좌석/예약/확정 테스트는 확인되지 않았다. README의 stress_test 디렉토리와 Compose의 infra/postgres/init.sql은 현재 체크아웃에 없다. 자동화·초기화 파일은 앞으로 준비해야 하며 이 문서에 포함되어 있다고 가정하지 않는다.
+RedisLockRepositoryTest는 Mockito 기반 stale 참조 정리 2건이며 Lua·TTL·경쟁을 실행하지 않는다. ticketing-service의 기존 테스트는 팬 점수 테스트이며 좌석/예약/확정 테스트는 확인되지 않았다. 현재 체크아웃에는 infra/postgres/init.sql과 시연용 데이터가 있다. 다만 본 테스트의 fixture·test 프로필·경합 hook을 제공하는 것은 아니므로 별도 준비해야 한다. 루트에 stress_test 디렉토리는 없다. 위 기존 테스트·구현 분석은 문서에 명시된 코드 분석 기준이며 실행 전 현재 코드와 다시 비교한다.
