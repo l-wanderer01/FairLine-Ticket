@@ -37,7 +37,7 @@ export default defineConfig({
         target: paymentTarget,
         changeOrigin: true
       },
-      '/ops': {
+      '/ops/incidents': {
         target: incidentApiTarget,
         changeOrigin: true
       }
