@@ -188,6 +188,7 @@ services:
       VITE_TICKETING_API_URL: http://ticketing-service:8080
       VITE_PAYMENT_API_URL: http://payment-service:8080
       VITE_TOSS_CLIENT_KEY: ${VITE_TOSS_CLIENT_KEY:-}
+      VITE_INCIDENT_API_URL: http://incident-api:18088
     depends_on:
       - user-auth-service
       - concert-service
