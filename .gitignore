@@ -40,6 +40,7 @@ desktop.ini
 # Database / Local logs
 *.log
 *.sql
+!infra/postgres/init.sql
 # 만약 DB 덤프 파일을 로컬에서 관리한다면 아래의 내용 제외
 /db_dumps/
 
