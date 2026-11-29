@@ -39,19 +39,29 @@ wait_for_connect() {
 register_connector() {
   local name="$1"
   local file="$2"
+  local existing
 
   existing=$(curl -sf "$CONNECT_URL/connectors/$name" 2>/dev/null || true)
+
   if [ -n "$existing" ]; then
     echo "Connector '$name' already exists, updating config..."
-    curl -sf -X PUT "$CONNECT_URL/connectors/$name/config" \
-      -H "Content-Type: application/json" \
-      -d "$(jq '.config' "$file")"
+
+    render_connector "$file" |
+      jq '.config' |
+      curl -fsS -X PUT "$CONNECT_URL/connectors/$name/config" \
+        -H "Content-Type: application/json" \
+        --data-binary @- \
+        --output /dev/null
   else
     echo "Registering connector '$name'..."
-    curl -sf -X POST "$CONNECT_URL/connectors" \
-      -H "Content-Type: application/json" \
-      -d @"$file"
+
+    render_connector "$file" |
+      curl -fsS -X POST "$CONNECT_URL/connectors" \
+        -H "Content-Type: application/json" \
+        --data-binary @- \
+        --output /dev/null
   fi
+
   echo ""
 }
 
