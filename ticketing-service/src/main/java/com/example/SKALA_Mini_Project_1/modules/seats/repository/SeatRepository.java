@@ -154,6 +154,23 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
     )
     List<SeatBookingView> findSeatBookingViews(@Param("concertId") Long concertId, @Param("seatIds") List<Long> seatIds);
 
+    /**
+     * Locks the requested seat rows until the surrounding transaction ends.
+     * Ordered by id so that concurrent multi-seat requests acquire locks in the same order (no deadlock).
+     * Must be called inside the booking transaction, before the active-conflict check (TC-19 / INV-06).
+     */
+    @Query(
+            value = """
+                    SELECT s.id
+                    FROM concert.seats s
+                    WHERE s.id IN (:seatIds)
+                    ORDER BY s.id
+                    FOR UPDATE
+                    """,
+            nativeQuery = true
+    )
+    List<Long> lockSeatsForBooking(@Param("seatIds") List<Long> seatIds);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(
             value = """
