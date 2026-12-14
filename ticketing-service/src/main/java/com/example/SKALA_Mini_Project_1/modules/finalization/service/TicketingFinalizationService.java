@@ -86,36 +86,12 @@ public class TicketingFinalizationService {
 
         HoldValidationResult holdValidation = validateHold(context);
         if (!holdValidation.valid()) {
-            // A late confirmation must not take seats that another booking now holds or has confirmed.
-            List<Long> takenSeatIds = bookingItemRepository.findSeatIdsTakenByOtherActiveBookings(
-                    booking.getId(),
-                    context.seatIds(),
-                    OffsetDateTime.now(ZoneOffset.UTC)
-            );
-            if (!takenSeatIds.isEmpty()) {
-                log.warn(
-                        "Rejecting late booking confirmation: seats are held or confirmed by another booking. bookingId={}, paymentId={}, takenSeatIds={}, details={}",
-                        booking.getId(),
-                        request.paymentId(),
-                        takenSeatIds,
-                        holdValidation.details()
-                );
-                // Booking stays HOLDING; INVALID_HOLD is recorded as a reconciliation task for payment follow-up.
-                return response(
-                        "INVALID_HOLD",
-                        booking,
-                        context,
-                        false,
-                        null,
-                        request.paymentId(),
-                        request.pgOrderId(),
-                        request.pgPaymentKey(),
-                        request.amount(),
-                        processedAt
-                );
-            }
+            // Policy: a seat hold lives only for its Redis TTL (5 minutes). Once it has expired,
+            // the hold is canceled, so the booking is never confirmed, whether or not another
+            // booking has taken the seat. Seats are not released here: they may already be held
+            // or reserved by another booking.
             log.warn(
-                    "Proceeding booking confirmation with expired or missing Redis hold. bookingId={}, paymentId={}, userId={}, concertId={}, scheduleId={}, seatIds={}, details={}",
+                    "Rejecting booking confirmation with expired or missing Redis hold. bookingId={}, paymentId={}, userId={}, concertId={}, scheduleId={}, seatIds={}, details={}",
                     booking.getId(),
                     request.paymentId(),
                     booking.getUserId(),
@@ -123,6 +99,22 @@ public class TicketingFinalizationService {
                     context.scheduleId(),
                     context.seatIds(),
                     holdValidation.details()
+            );
+            booking.setStatus(BOOKING_STATUS_CANCELED);
+            booking.setCanceledAt(processedAt);
+            ticketingOutboxRecorder.record("booking.expired", booking.getId(), request.paymentId(), null, processedAt);
+            // INVALID_HOLD is recorded as a reconciliation task for the payment follow-up (refund).
+            return response(
+                    "INVALID_HOLD",
+                    booking,
+                    context,
+                    false,
+                    null,
+                    request.paymentId(),
+                    request.pgOrderId(),
+                    request.pgPaymentKey(),
+                    request.amount(),
+                    processedAt
             );
         }
 

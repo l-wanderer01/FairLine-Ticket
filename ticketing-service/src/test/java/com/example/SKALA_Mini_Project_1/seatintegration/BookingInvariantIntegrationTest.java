@@ -137,6 +137,27 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
                 () -> assertThat(confirmedEvents(id)).as("one booking.confirmed outbox event").isEqualTo(1));
     }
 
+    @Test
+    void expiredHoldIsNeverConfirmedEvenWithoutCompetingBooking() throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID id = bookings.createBooking(101L, request()).getBookingId();
+        // Boundary injection, distinct from TC-15's real 5-minute wait.
+        redis.expire(key(401), java.time.Duration.ofMillis(1));
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(3)).until(() -> owner(401) == null);
+        var response = finalizations.confirmBooking(confirm(id));
+        String stored = jdbc.queryForObject("select status from ticketing.bookings where id=?", String.class, id);
+        org.junit.jupiter.api.Assertions.assertAll("expired hold confirmation is rejected",
+                () -> assertThat(response.outcome()).isEqualTo("INVALID_HOLD"),
+                () -> assertThat(stored).as("response bookingStatus must match committed DB")
+                        .isEqualTo(response.bookingStatus()).isEqualTo("CANCELED"),
+                () -> assertThat(jdbc.queryForObject("select status from concert.seats where id=401", String.class))
+                        .as("expired hold must not reserve the seat").isNotEqualTo("RESERVED"),
+                () -> assertThat(confirmedEvents(id)).as("no booking.confirmed outbox event").isZero(),
+                () -> assertThat(jdbc.queryForObject("select count(*) from ticketing.ticketing_outbox "
+                        + "where booking_id=? and event_type='booking.expired'", Long.class, id)).isEqualTo(1),
+                () -> assertThat(reconciliationTasks(id, "INVALID_HOLD")).isEqualTo(1));
+    }
+
     long confirmedEvents(UUID bookingId) {
         return jdbc.queryForObject("select count(*) from ticketing.ticketing_outbox "
                 + "where booking_id=? and event_type='booking.confirmed'", Long.class, bookingId);
