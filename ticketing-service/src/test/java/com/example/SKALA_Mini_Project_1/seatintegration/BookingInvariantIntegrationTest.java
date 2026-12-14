@@ -110,7 +110,41 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
                 () -> assertThat(secondStored).as("second response bookingStatus must match committed DB")
                         .isEqualTo(secondResponse.bookingStatus()),
                 () -> assertThat(jdbc.queryForObject("select status from concert.seats where id=401", String.class))
-                        .as("successful confirmation must reserve the seat").isEqualTo("RESERVED"));
+                        .as("successful confirmation must reserve the seat").isEqualTo("RESERVED"),
+                () -> assertThat(confirmedEvents(first)).as("first booking.confirmed outbox events match committed status")
+                        .isEqualTo("CONFIRMED".equals(firstStored) ? 1 : 0),
+                () -> assertThat(confirmedEvents(second)).as("second booking.confirmed outbox events match committed status")
+                        .isEqualTo("CONFIRMED".equals(secondStored) ? 1 : 0),
+                () -> assertThat(reconciliationTasks(a, "INVALID_HOLD"))
+                        .as("rejected late confirmation of A leaves a reconciliation task").isEqualTo(1));
+    }
+
+    @Test
+    void validConfirmationPersistsStatusSeatAndOutboxTogether() throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID id = bookings.createBooking(101L, request()).getBookingId();
+        var response = finalizations.confirmBooking(confirm(id));
+        String stored = jdbc.queryForObject("select status from ticketing.bookings where id=?", String.class, id);
+        Boolean confirmedAtSet = jdbc.queryForObject(
+                "select confirmed_at is not null from ticketing.bookings where id=?", Boolean.class, id);
+        org.junit.jupiter.api.Assertions.assertAll("valid confirmation persisted outcome",
+                () -> assertThat(response.outcome()).isEqualTo("CONFIRMED"),
+                () -> assertThat(stored).as("response bookingStatus must match committed DB")
+                        .isEqualTo(response.bookingStatus()).isEqualTo("CONFIRMED"),
+                () -> assertThat(confirmedAtSet).as("confirmed_at must be committed").isTrue(),
+                () -> assertThat(jdbc.queryForObject("select status from concert.seats where id=401", String.class))
+                        .isEqualTo("RESERVED"),
+                () -> assertThat(confirmedEvents(id)).as("one booking.confirmed outbox event").isEqualTo(1));
+    }
+
+    long confirmedEvents(UUID bookingId) {
+        return jdbc.queryForObject("select count(*) from ticketing.ticketing_outbox "
+                + "where booking_id=? and event_type='booking.confirmed'", Long.class, bookingId);
+    }
+
+    long reconciliationTasks(UUID bookingId, String mismatchType) {
+        return jdbc.queryForObject("select count(*) from ticketing.reconciliation_tasks "
+                + "where booking_id=? and mismatch_type=?", Long.class, bookingId, mismatchType);
     }
 
     long activeReservations() {

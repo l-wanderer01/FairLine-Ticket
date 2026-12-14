@@ -57,6 +57,27 @@ public interface BookingItemRepository extends JpaRepository<BookingItem, Long> 
 
     @Query(
             value = """
+                    SELECT DISTINCT bi.seat_id
+                    FROM ticketing.booking_items bi
+                    JOIN ticketing.bookings b ON b.id = bi.booking_id
+                    WHERE bi.seat_id IN (:seatIds)
+                      AND b.id <> :bookingId
+                      AND (
+                          b.status = 'CONFIRMED'
+                          OR (b.status = 'HOLDING' AND b.expires_at IS NOT NULL AND b.expires_at > :now)
+                      )
+                    ORDER BY bi.seat_id
+                    """,
+            nativeQuery = true
+    )
+    List<Long> findSeatIdsTakenByOtherActiveBookings(
+            @Param("bookingId") UUID bookingId,
+            @Param("seatIds") List<Long> seatIds,
+            @Param("now") OffsetDateTime now
+    );
+
+    @Query(
+            value = """
                     SELECT s.id AS seat_id,
                            s.section AS section,
                            s.row_number AS row_number,
