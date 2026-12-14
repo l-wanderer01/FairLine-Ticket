@@ -58,25 +58,29 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
         seats.reserveSeatTemporary(301L, 401L, 101L);
         CreateBookingRequest request = request();
         barrier.arm();
-        List<UUID> created;
+        List<UUID> results;
         try {
-            created = concurrent(2, index -> {
+            results = concurrent(2, index -> {
                 try {
                     return bookings.createBooking(101L, request).getBookingId();
                 } catch (IllegalStateException legitimateConflict) {
                     assertThat(legitimateConflict).hasMessageContaining("이미 진행 중이거나 확정된 예약");
                     return null;
                 }
-            }).stream().filter(java.util.Objects::nonNull).toList();
+            });
         } finally {
             barrier.disarm();
         }
+        List<UUID> created = results.stream().filter(java.util.Objects::nonNull).toList();
         assertThat(barrier.pids).as("TC-19 must run in two separate PostgreSQL connections").hasSize(2);
-        assertThat(barrier.emptyCount.get()).as("both real conflict queries completed before either save").isEqualTo(2);
+        assertThat(barrier.arrivals.get()).as("both transactions reached the seat lock together").isEqualTo(2);
         long active = activeReservations();
-        System.out.printf("TC-19 evidence: pids=%s, emptyReads=%d, bookingIds=%s, active=%d%n",
-                barrier.pids, barrier.emptyCount.get(), created, active);
+        System.out.printf("TC-19 evidence: pids=%s, arrivals=%d, emptyReads=%d, conflictReads=%d, bookingIds=%s, active=%d%n",
+                barrier.pids, barrier.arrivals.get(), barrier.emptyReads.get(), barrier.conflictReads.get(), created, active);
         assertThat(active).as("TC-19 / INV-06: simultaneous active reservations for seat 401").isLessThanOrEqualTo(1);
+        assertThat(created).as("exactly one of the two requests creates a booking").hasSize(1);
+        assertThat(barrier.emptyReads.get()).as("the first transaction sees no conflict").isEqualTo(1);
+        assertThat(barrier.conflictReads.get()).as("the waiting transaction sees the committed booking").isEqualTo(1);
     }
 
     @ParameterizedTest(name = "TC-20 late A confirmation first={0}")
@@ -130,27 +134,43 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
         @Bean ConflictReadBarrier conflictReadBarrier(JdbcTemplate jdbc) { return new ConflictReadBarrier(jdbc); }
     }
 
-    // Test-only advice. Actual Spring Data native query and transaction proceed first.
+    // Test-only advice. Actual Spring Data native queries and transactions proceed.
     // No mock query, transaction rollback wrapper or production hooks.
+    // The barrier sits just before the seat row lock, so both transactions are open on separate
+    // connections and enter the critical section at the same moment.
     @Aspect
     static class ConflictReadBarrier {
         final JdbcTemplate jdbc;
         volatile CyclicBarrier gate;
         final Set<Integer> pids = ConcurrentHashMap.newKeySet();
-        final java.util.concurrent.atomic.AtomicInteger emptyCount = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger arrivals = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger emptyReads = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger conflictReads = new java.util.concurrent.atomic.AtomicInteger();
         ConflictReadBarrier(JdbcTemplate jdbc) { this.jdbc = jdbc; }
-        void arm() { pids.clear(); emptyCount.set(0); gate = new CyclicBarrier(2); }
+        void arm() {
+            pids.clear(); arrivals.set(0); emptyReads.set(0); conflictReads.set(0);
+            gate = new CyclicBarrier(2);
+        }
         void disarm() { gate = null; }
-        @Around("execution(* com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingItemRepository.findActiveConflictSeatIds(..))")
-        Object afterConflictRead(ProceedingJoinPoint join) throws Throwable {
-            Object result = join.proceed();
+
+        @Around("execution(* com.example.SKALA_Mini_Project_1.modules.seats.repository.SeatRepository.lockSeatsForBooking(..))")
+        Object beforeSeatLock(ProceedingJoinPoint join) throws Throwable {
             CyclicBarrier current = gate;
             if (current != null) {
                 assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
-                assertThat((List<?>) result).isEmpty();
                 pids.add(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
-                emptyCount.incrementAndGet();
+                arrivals.incrementAndGet();
                 current.await(15, TimeUnit.SECONDS);
+            }
+            return join.proceed();
+        }
+
+        @Around("execution(* com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingItemRepository.findActiveConflictSeatIds(..))")
+        Object recordConflictRead(ProceedingJoinPoint join) throws Throwable {
+            Object result = join.proceed();
+            if (gate != null) {
+                if (((List<?>) result).isEmpty()) emptyReads.incrementAndGet();
+                else conflictReads.incrementAndGet();
             }
             return result;
         }
