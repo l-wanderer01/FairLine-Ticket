@@ -24,14 +24,12 @@ import java.time.ZoneOffset;
 @Slf4j
 public class PaymentEventConsumer {
 
-    static final String TOPIC = "payment.events.v1";
-
     private final TicketingInboxEventService ticketingInboxEventService;
     private final TicketingFinalizationService ticketingFinalizationService;
     private final ObjectMapper objectMapper;
 
     @KafkaListener(
-            topics = TOPIC,
+            topics = KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC,
             groupId = "ticketing-service",
             containerFactory = "kafkaListenerContainerFactory"
     )

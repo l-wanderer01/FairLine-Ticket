@@ -45,7 +45,7 @@ import static org.mockito.Mockito.when;
                 "ticketing.kafka.retry.max-retries=3"
         })
 @ImportAutoConfiguration({KafkaAutoConfiguration.class, JacksonAutoConfiguration.class})
-@EmbeddedKafka(topics = PaymentEventConsumer.TOPIC, partitions = 3)
+@EmbeddedKafka(topics = KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC, partitions = 3)
 @DirtiesContext
 class PaymentEventConsumerErrorHandlingTest {
 
@@ -69,7 +69,7 @@ class PaymentEventConsumerErrorHandlingTest {
                 .thenThrow(new DataAccessResourceFailureException("db down"))
                 .thenReturn(true);
 
-        kafkaTemplate.send(PaymentEventConsumer.TOPIC, "transient", event(eventId));
+        kafkaTemplate.send(KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC, "transient", event(eventId));
 
         verify(finalization, timeout(10_000)).confirmBooking(any());
         assertThat(deadLetter("transient", Duration.ofSeconds(1))).isNull();
@@ -81,7 +81,7 @@ class PaymentEventConsumerErrorHandlingTest {
         when(inbox.tryRecordKafkaEvent(eq(eventId), any(), any(), any(), any(), any()))
                 .thenThrow(new DataAccessResourceFailureException("db down"));
 
-        kafkaTemplate.send(PaymentEventConsumer.TOPIC, "exhausted", event(eventId));
+        kafkaTemplate.send(KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC, "exhausted", event(eventId));
 
         ConsumerRecord<String, String> deadLetter = deadLetter("exhausted", Duration.ofSeconds(10));
         assertThat(deadLetter).isNotNull();
@@ -96,8 +96,8 @@ class PaymentEventConsumerErrorHandlingTest {
         when(inbox.tryRecordKafkaEvent(eq(nextEventId), any(), any(), any(), any(), any())).thenReturn(true);
 
         // 같은 키는 같은 파티션에 들어가므로 뒤 이벤트는 앞 이벤트가 끝난 다음에 처리된다.
-        kafkaTemplate.send(PaymentEventConsumer.TOPIC, "malformed", "{not json");
-        kafkaTemplate.send(PaymentEventConsumer.TOPIC, "malformed", event(nextEventId));
+        kafkaTemplate.send(KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC, "malformed", "{not json");
+        kafkaTemplate.send(KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC, "malformed", event(nextEventId));
 
         verify(finalization, timeout(10_000)).confirmBooking(any());
         ConsumerRecord<String, String> deadLetter = deadLetter("malformed", Duration.ofSeconds(10));
@@ -111,7 +111,7 @@ class PaymentEventConsumerErrorHandlingTest {
         when(inbox.tryRecordKafkaEvent(eq(eventId), any(), any(), any(), any(), any())).thenReturn(true);
         when(finalization.confirmBooking(any())).thenThrow(new EntityNotFoundException("no booking"));
 
-        kafkaTemplate.send(PaymentEventConsumer.TOPIC, "missing-booking", event(eventId));
+        kafkaTemplate.send(KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC, "missing-booking", event(eventId));
 
         assertThat(deadLetter("missing-booking", Duration.ofSeconds(10))).isNotNull();
         verify(finalization, times(1)).confirmBooking(any());

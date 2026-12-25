@@ -26,12 +26,13 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class KafkaErrorHandlingConfig {
 
+    static final String PAYMENT_EVENTS_TOPIC = "payment.events.v1";
     // 같은 토픽을 여러 소비자 그룹이 읽으므로, 어느 그룹이 실패했는지 토픽 이름으로 구분한다.
     static final String DEAD_LETTER_SUFFIX = ".ticketing-service.DLT";
 
     @Bean
     public NewTopic paymentEventsDeadLetterTopic() {
-        return TopicBuilder.name(PaymentEventConsumer.TOPIC + DEAD_LETTER_SUFFIX)
+        return TopicBuilder.name(PAYMENT_EVENTS_TOPIC + DEAD_LETTER_SUFFIX)
                 // 사람이 확인하기 전에 보존 기간 만료로 사라지지 않게 한다.
                 .config(TopicConfig.RETENTION_MS_CONFIG, "-1")
                 .build();
