@@ -57,7 +57,8 @@ class StorageComparisonTest {
 
     static Stream<Backend> backends() {
         return Stream.of(new Backend("redis", new RedisReservationStore(redis)),
-                new Backend("postgresql", new JdbcReservationStore(dataSource)));
+                new Backend("postgresql", new JdbcReservationStore(dataSource)),
+                new Backend("postgresql-user-lock", new JdbcUserLockReservationStore(dataSource)));
     }
 
     @AfterAll
