@@ -1,9 +1,13 @@
 package com.example.SKALA_Mini_Project_1.seatintegration;
 
+import com.example.SKALA_Mini_Project_1.kafka.PaymentEventConsumer;
 import com.example.SKALA_Mini_Project_1.modules.bookings.dto.CreateBookingRequest;
 import com.example.SKALA_Mini_Project_1.modules.bookings.dto.CreateBookingResponse;
 import com.example.SKALA_Mini_Project_1.modules.bookings.service.BookingService;
+import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingCancelRequest;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingConfirmRequest;
+import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingExpireRequest;
+import com.example.SKALA_Mini_Project_1.modules.events.service.TicketingInboxEventService;
 import com.example.SKALA_Mini_Project_1.modules.finalization.service.TicketingFinalizationService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.OffsetDateTime;
@@ -15,6 +19,7 @@ import java.util.concurrent.*;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -33,7 +38,15 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
     @Autowired BookingService bookings;
     @Autowired TicketingFinalizationService finalizations;
     @Autowired ObjectMapper mapper;
+    // The seat-test profile turns the Kafka listener bean off; messages are handed to the consumer directly.
+    PaymentEventConsumer consumer;
+    @Autowired TicketingInboxEventService inbox;
     @Autowired ConflictReadBarrier barrier;
+
+    @BeforeEach
+    void createConsumer() {
+        consumer = new PaymentEventConsumer(inbox, finalizations, mapper);
+    }
 
     CreateBookingRequest request() throws Exception {
         return mapper.readValue("{\"concertId\":201,\"seatIds\":[401]}", CreateBookingRequest.class);
@@ -142,6 +155,44 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
     }
 
     @Test
+    void confirmationAndCompetingBookingsOfTheSameSeatsDoNotDeadlock() throws Exception {
+        List<Long> seatIds = List.of(401L, 402L, 403L, 404L);
+        for (long seat : seatIds) seats.reserveSeatTemporary(301L, seat, 101L);
+        // With realistic row counts the planner reads the booking's seats through a hash table, so the confirmation's
+        // UPDATE visits them in hash order. The few fixture rows would be visited in id order by accident.
+        jdbc.update("insert into concert.seats(id,section,row_number,seat_number,schedule_id,status,version,grade,price) "
+                + "select 10000+n,'B',1,n,301,'AVAILABLE',0,'TEST',10000 from generate_series(1,20000) n");
+        jdbc.update("with canceled as (insert into ticketing.bookings(id,user_id,schedule_id,status) "
+                + "select gen_random_uuid(),102,301,'CANCELED' from generate_series(1,2000) returning id) "
+                + "insert into ticketing.booking_items(booking_id,seat_id) "
+                + "select id,10000+n from canceled cross join generate_series(1,4) n");
+        jdbc.execute("ANALYZE concert.seats, ticketing.bookings, ticketing.booking_items");
+        CreateBookingRequest request = mapper.readValue(
+                "{\"concertId\":201,\"seatIds\":[401,402,403,404]}", CreateBookingRequest.class);
+        for (int round = 0; round < 10; round++) {
+            UUID id = bookings.createBooking(101L, request).getBookingId();
+            List<String> outcomes = concurrent(8, index -> {
+                try {
+                    if (index == 0) return finalizations.confirmBooking(confirm(id)).outcome();
+                    bookings.createBooking(101L, request);
+                    return "created";
+                } catch (IllegalStateException legitimateConflict) {
+                    return "rejected";
+                } catch (org.springframework.dao.PessimisticLockingFailureException deadlock) {
+                    return "deadlock";
+                }
+            });
+            assertThat(outcomes.get(0)).as("round %d: the payment is confirmed", round).isEqualTo("CONFIRMED");
+            assertThat(outcomes.subList(1, 8)).as("round %d: competing bookings", round).containsOnly("rejected");
+            // Make the same seats bookable again for the next round.
+            jdbc.update("update ticketing.bookings set status='CANCELED' where id=?", id);
+            jdbc.update("update concert.seats set status='AVAILABLE' where id between 401 and 404");
+            // The confirmation releases the user's holds right after its commit, before it returns.
+            for (long seat : seatIds) seats.reserveSeatTemporary(301L, seat, 101L);
+        }
+    }
+
+    @Test
     void expiredHoldIsNeverConfirmedEvenWithoutCompetingBooking() throws Exception {
         seats.reserveSeatTemporary(301L, 401L, 101L);
         UUID id = bookings.createBooking(101L, request()).getBookingId();
@@ -160,6 +211,78 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
                 () -> assertThat(jdbc.queryForObject("select count(*) from ticketing.ticketing_outbox "
                         + "where booking_id=? and event_type='booking.expired'", Long.class, id)).isEqualTo(1),
                 () -> assertThat(reconciliationTasks(id, "INVALID_HOLD")).isEqualTo(1));
+    }
+
+    @Test
+    void refundedConfirmedBookingIsCanceledAndSeatGoesBackOnSale() throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID id = bookings.createBooking(101L, request()).getBookingId();
+        finalizations.confirmBooking(confirm(id));
+        // A new selection made after the confirmation must survive the cancellation.
+        seats.reserveSeatTemporary(301L, 402L, 101L);
+        consumer.consume(canceledByUser(id, "CONFIRMED", "REFUNDED"));
+        org.junit.jupiter.api.Assertions.assertAll("refunded booking",
+                () -> assertThat(bookingStatus(id)).isEqualTo("CANCELED"),
+                () -> assertThat(seatStatus(401)).isEqualTo("AVAILABLE"),
+                () -> assertThat(outboxEvents(id, "booking.canceled")).isEqualTo(1),
+                () -> assertThat(reconciliationTasks(id, "BOOKING_ALREADY_CONFIRMED")).isZero(),
+                () -> assertThat(owner(402)).as("hold of the new selection").isEqualTo("101"));
+    }
+
+    @Test
+    void cancelWithoutRefundKeepsConfirmedBooking() throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID id = bookings.createBooking(101L, request()).getBookingId();
+        finalizations.confirmBooking(confirm(id));
+        consumer.consume(canceledByUser(id, "PAYING", "CANCELED"));
+        org.junit.jupiter.api.Assertions.assertAll("confirmed booking stays",
+                () -> assertThat(bookingStatus(id)).isEqualTo("CONFIRMED"),
+                () -> assertThat(seatStatus(401)).isEqualTo("RESERVED"),
+                () -> assertThat(outboxEvents(id, "booking.canceled")).isZero(),
+                () -> assertThat(reconciliationTasks(id, "BOOKING_ALREADY_CONFIRMED")).isEqualTo(1));
+    }
+
+    @ParameterizedTest(name = "expired A closed by {0} keeps the seat sold to B")
+    @ValueSource(strings = {"cancel", "expire"})
+    void closingExpiredBookingMustNotReleaseSeatSoldToAnother(String action) throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID a = bookings.createBooking(101L, request()).getBookingId();
+        // Boundary injection, distinct from TC-15's real 5-minute wait.
+        redis.expire(key(401), java.time.Duration.ofMillis(1));
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(3)).until(() -> owner(401) == null);
+        jdbc.update("update ticketing.bookings set expires_at=now()-interval '1 second' where id=?", a);
+        seats.reserveSeatTemporary(301L, 401L, 102L);
+        UUID b = bookings.createBooking(102L, request()).getBookingId();
+        finalizations.confirmBooking(confirm(b));
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        if ("cancel".equals(action)) {
+            finalizations.cancelBooking(new InternalBookingCancelRequest(UUID.randomUUID(), "test-fake-order", "TEST", now, a));
+        } else {
+            finalizations.expireBooking(new InternalBookingExpireRequest(UUID.randomUUID(), "test-fake-order", "TEST", now, a));
+        }
+        org.junit.jupiter.api.Assertions.assertAll("seat sold to B",
+                () -> assertThat(bookingStatus(a)).isEqualTo("CANCELED"),
+                () -> assertThat(bookingStatus(b)).isEqualTo("CONFIRMED"),
+                () -> assertThat(seatStatus(401)).isEqualTo("RESERVED"));
+    }
+
+    String bookingStatus(UUID id) {
+        return jdbc.queryForObject("select status from ticketing.bookings where id=?", String.class, id);
+    }
+
+    String seatStatus(long seatId) {
+        return jdbc.queryForObject("select status from concert.seats where id=?", String.class, seatId);
+    }
+
+    long outboxEvents(UUID bookingId, String type) {
+        return jdbc.queryForObject("select count(*) from ticketing.ticketing_outbox where booking_id=? and event_type=?",
+                Long.class, bookingId, type);
+    }
+
+    String canceledByUser(UUID bookingId, String from, String to) throws Exception {
+        return mapper.writeValueAsString(java.util.Map.of("eventId", UUID.randomUUID(),
+                "eventType", "PAYMENT_CANCELED_BY_USER", "paymentId", UUID.randomUUID(), "bookingId", bookingId,
+                "fromStatus", from, "toStatus", to, "occurredAt", OffsetDateTime.now(ZoneOffset.UTC).toString()));
     }
 
     long confirmedEvents(UUID bookingId) {

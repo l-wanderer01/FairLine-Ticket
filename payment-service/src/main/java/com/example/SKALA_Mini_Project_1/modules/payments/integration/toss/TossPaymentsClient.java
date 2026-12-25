@@ -1,7 +1,10 @@
 package com.example.SKALA_Mini_Project_1.modules.payments.integration.toss;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
+import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -14,6 +17,9 @@ import com.example.SKALA_Mini_Project_1.modules.payments.exception.TossPaymentsE
 
 @Component
 public class TossPaymentsClient {
+
+    private static final Duration CANCEL_TIMEOUT = Duration.ofSeconds(30);
+    private static final Set<String> ALREADY_CANCELED_CODES = Set.of("ALREADY_CANCELED_PAYMENT", "ALREADY_REFUND_PAYMENT");
 
     private final WebClient webClient;
     private final String confirmUrl;
@@ -52,6 +58,42 @@ public class TossPaymentsClient {
                     e
             );
         }
+    }
+
+    /**
+     * Cancels the full payment. A payment that Toss has already canceled counts as success,
+     * so repeating the call after a lost response is safe.
+     */
+    public void cancelFully(String paymentKey, String cancelReason, String idempotencyKey) {
+        try {
+            webClient.post()
+                    .uri(cancelBaseUrl + "/" + paymentKey + "/cancel")
+                    .header("Idempotency-Key", idempotencyKey)
+                    .bodyValue(Map.of("cancelReason", cancelReason))
+                    .retrieve()
+                    .toBodilessEntity()
+                    .block(CANCEL_TIMEOUT);
+        } catch (WebClientResponseException e) {
+            TossErrorResponse error = parseError(e);
+            if (error != null && ALREADY_CANCELED_CODES.contains(error.code())) {
+                return;
+            }
+            throw new TossPaymentsException(
+                    "Toss cancel failed: " + e.getStatusCode() + " " + e.getResponseBodyAsString(),
+                    e
+            );
+        }
+    }
+
+    private TossErrorResponse parseError(WebClientResponseException e) {
+        try {
+            return e.getResponseBodyAs(TossErrorResponse.class);
+        } catch (RuntimeException unreadableBody) {
+            return null;
+        }
+    }
+
+    private record TossErrorResponse(String code, String message) {
     }
 
     public TossCancelResponse cancel(String paymentKey, Long cancelAmount, String cancelReason) {

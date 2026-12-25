@@ -24,12 +24,14 @@ import java.time.ZoneOffset;
 @Slf4j
 public class PaymentEventConsumer {
 
+    private static final String PAYMENT_STATUS_REFUNDED = "REFUNDED";
+
     private final TicketingInboxEventService ticketingInboxEventService;
     private final TicketingFinalizationService ticketingFinalizationService;
     private final ObjectMapper objectMapper;
 
     @KafkaListener(
-            topics = "payment.events.v1",
+            topics = KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC,
             groupId = "ticketing-service",
             containerFactory = "kafkaListenerContainerFactory"
     )
@@ -39,13 +41,11 @@ public class PaymentEventConsumer {
         try {
             event = objectMapper.readValue(message, PaymentEventMessage.class);
         } catch (Exception e) {
-            log.error("Failed to deserialize payment event message. raw={}", message, e);
-            return;
+            throw new InvalidPaymentEventException("Failed to deserialize payment event message", e);
         }
 
         if (event.eventId() == null) {
-            log.warn("Received payment event without eventId, skipping");
-            return;
+            throw new InvalidPaymentEventException("Payment event has no eventId");
         }
 
         boolean isNew = ticketingInboxEventService.tryRecordKafkaEvent(
@@ -99,7 +99,12 @@ public class PaymentEventConsumer {
                         occurredAt,
                         event.bookingId()
                 );
-                ticketingFinalizationService.cancelBooking(request);
+                if (PAYMENT_STATUS_REFUNDED.equals(event.toStatus())) {
+                    // The payment was confirmed and has been refunded: the confirmed booking ends too.
+                    ticketingFinalizationService.cancelRefundedBooking(request);
+                } else {
+                    ticketingFinalizationService.cancelBooking(request);
+                }
                 log.info("Cancellation triggered by {}. bookingId={}", event.eventType(), event.bookingId());
             }
             case "PAYMENT_EXPIRED" -> {
@@ -113,7 +118,26 @@ public class PaymentEventConsumer {
                 ticketingFinalizationService.expireBooking(request);
                 log.info("Expiration triggered by PAYMENT_EXPIRED. bookingId={}", event.bookingId());
             }
+            case "REFUND_REQUIRED_MARKED" -> ticketingFinalizationService.requestRefundForCanceledBooking(
+                    event.bookingId(), event.paymentId(), event.pgOrderId(), occurredAt);
+            case "REFUND_FAILED" -> ticketingFinalizationService.recordRefundFailure(
+                    event.paymentId(), extractText(event.payloadJson(), "reason"));
             default -> log.debug("Unhandled event type in ticketing consumer: {}", event.eventType());
+        }
+
+        if ("REFUNDED".equals(event.toStatus())) {
+            ticketingFinalizationService.completeRefund(event.paymentId(), occurredAt);
+        }
+    }
+
+    private String extractText(String payloadJson, String field) {
+        if (payloadJson == null || payloadJson.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(payloadJson).path(field).asText(null);
+        } catch (Exception e) {
+            return null;
         }
     }
 
