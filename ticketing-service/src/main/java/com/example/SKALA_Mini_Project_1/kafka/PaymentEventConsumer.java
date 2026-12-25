@@ -24,6 +24,8 @@ import java.time.ZoneOffset;
 @Slf4j
 public class PaymentEventConsumer {
 
+    private static final String PAYMENT_STATUS_REFUNDED = "REFUNDED";
+
     private final TicketingInboxEventService ticketingInboxEventService;
     private final TicketingFinalizationService ticketingFinalizationService;
     private final ObjectMapper objectMapper;
@@ -97,7 +99,12 @@ public class PaymentEventConsumer {
                         occurredAt,
                         event.bookingId()
                 );
-                ticketingFinalizationService.cancelBooking(request);
+                if (PAYMENT_STATUS_REFUNDED.equals(event.toStatus())) {
+                    // The payment was confirmed and has been refunded: the confirmed booking ends too.
+                    ticketingFinalizationService.cancelRefundedBooking(request);
+                } else {
+                    ticketingFinalizationService.cancelBooking(request);
+                }
                 log.info("Cancellation triggered by {}. bookingId={}", event.eventType(), event.bookingId());
             }
             case "PAYMENT_EXPIRED" -> {
