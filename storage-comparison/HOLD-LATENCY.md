@@ -108,7 +108,7 @@ PostgreSQL 문서는 플래너가 `pg_class.reltuples`와 `ANALYZE`가 수집한
 - Redis 영속성 꺼짐과 PostgreSQL 기본 내구성 설정의 차이를 분리하지 않았다.
 - 3회 반복의 중앙값이다. 단계 길이 10초 안의 JIT, 자동 vacuum, 체크포인트 영향이 섞여 있다.
 - `pg-user-lock`은 좌석 선점·해제만 사용자 단위로 바꿨다. 대기열 입장과 정원 관리는 여전히 회차 행 잠금을 쓴다.
-- 낙관적 락, `SERIALIZABLE` 격리 수준, 좌석 행 단위 `FOR UPDATE` 같은 다른 DB 방식은 측정하지 않았다.
+- 낙관적 락과 `SERIALIZABLE`, Redis 영속성을 켠 조건은 이 측정에 없다. 아래 [2026-12-25 추가 측정](#2026-12-25-추가-측정-redis-영속성-낙관적-락-serializable)에서 다뤘다.
 
 ## 재현
 
@@ -124,3 +124,77 @@ bash gradlew :storage-comparison:holdLatency          # 응답 시간, 약 12분
 
 - PostgreSQL: [INSERT, ON CONFLICT](https://www.postgresql.org/docs/current/sql-insert.html), [Explicit Locking, Advisory Locks](https://www.postgresql.org/docs/current/explicit-locking.html), [Advisory Lock Functions](https://www.postgresql.org/docs/current/functions-admin.html), [Statistics Used by the Planner](https://www.postgresql.org/docs/current/planner-stats.html), [Routine Vacuuming](https://www.postgresql.org/docs/current/routine-vacuuming.html)
 - Redis: [Scripting with Lua](https://redis.io/docs/latest/develop/programmability/eval-intro/), [SET](https://redis.io/docs/latest/commands/set/)
+
+# 2026-12-25 추가 측정: Redis 영속성, 낙관적 락, SERIALIZABLE
+
+앞 측정에서 남은 두 조건을 같은 부하 발생기로 측정했다(이슈 #39). 실행 환경이 앞 측정과 같은 사양의 다른 컨테이너여서, 기준 방식(`redis`, `pg-schedule-lock`, `pg-user-lock`)도 이번 실행에서 다시 측정했다. **표 안의 방식끼리만 비교한다.** 앞 측정의 수치와 직접 비교하지 않는다.
+
+## 추가한 방식
+
+| 이름 | 구현 | 4매 제한 보호 방법 |
+|---|---|---|
+| `redis-rdb` | `redis`와 같음, 이미지 기본 저장 조건(`save 3600 1 300 100 60 10000`) | Lua 스크립트 원자 실행 |
+| `redis-aof-everysec` | `redis`와 같음, AOF를 1초마다 fsync. 저장소의 `docker-compose.yaml`도 AOF를 켜며 fsync 주기는 기본값인 1초 | 위와 같음 |
+| `redis-aof-always` | `redis`와 같음, 응답하기 전에 AOF를 fsync | 위와 같음 |
+| `pg-optimistic` | `JdbcOptimisticReservationStore` | (공연, 회차, 사용자)별 버전 번호를 읽고, 좌석을 잡은 뒤 버전이 그대로일 때만 1 증가. 달라졌으면 롤백 후 재시도 |
+| `pg-serializable` | `JdbcSerializableReservationStore` | `SERIALIZABLE` 격리 수준. SQLSTATE 40001이면 트랜잭션 전체를 재시도 |
+
+두 재시도 방식은 대기 없이 바로 재시도하고, 100번 실패하면 오류로 끝난다. 이번 실행에서 오류로 끝난 요청은 없다. 추가한 두 방식을 포함해 5개 백엔드가 정확성 시나리오 9개(45건)를 모두 통과했다.
+
+측정 조건은 앞 측정과 같다(단계마다 10초, 3회 반복, 커넥션 32개). 다른 점은 다음과 같다.
+
+- Redis 7.4 컨테이너를 영속성 설정마다 하나씩 띄웠고, 단계마다 `FLUSHDB`로 비웠다.
+- `redis-rdb`는 저장 조건이 최소 60초 간격이어서 10초 단계 안에 저장이 일어나지 않을 수 있다. 단계를 시작할 때 `BGSAVE`를 한 번 실행해 저장 비용이 포함되게 했다.
+
+## 결과 (3회 중앙값)
+
+### 같은 회차, 서로 다른 좌석, worker 32
+
+| 방식 | 요청/초 | 평균(ms) | p95(ms) | p99(ms) |
+|---|---:|---:|---:|---:|
+| redis (영속성 끔) | 43,368.7 | 0.737 | 1.255 | 2.170 |
+| redis-rdb | 43,924.5 | 0.728 | 1.200 | 2.143 |
+| redis-aof-everysec | 37,357.9 | 0.856 | 1.418 | 2.330 |
+| redis-aof-always | 23,359.9 | 1.369 | 2.169 | 3.496 |
+| pg-user-lock | 5,625.7 | 5.684 | 10.674 | 15.984 |
+| pg-serializable | 4,099.7 | 7.801 | 14.173 | 29.061 |
+| pg-optimistic | 3,806.8 | 8.399 | 15.124 | 20.825 |
+| pg-schedule-lock | 1,255.5 | 25.445 | 38.243 | 51.667 |
+
+### 같은 좌석 하나에 32개 worker
+
+| 방식 | 요청/초 | 평균(ms) | p95(ms) | p99(ms) |
+|---|---:|---:|---:|---:|
+| redis (영속성 끔) | 56,642.9 | 0.565 | 0.948 | 1.764 |
+| redis-aof-everysec | 57,472.3 | 0.556 | 0.929 | 1.545 |
+| redis-aof-always | 54,713.8 | 0.584 | 1.010 | 1.808 |
+| pg-user-lock | 2,220.4 | 14.402 | 23.897 | 33.829 |
+| pg-serializable | 2,134.3 | 14.977 | 24.686 | 30.817 |
+| pg-optimistic | 1,790.9 | 17.843 | 29.204 | 34.848 |
+| pg-schedule-lock | 1,305.5 | 24.483 | 37.103 | 44.668 |
+
+worker 1·8과 선점 50,000건 조건을 포함한 전체 값은 `results/2026-12-25-hold-latency/`에 있다.
+
+## 해석
+
+1. **AOF를 1초마다 fsync하는 조건에서도 Redis의 평균 응답은 0.856ms다.** 영속성을 끈 경우보다 16% 길고 처리량은 14% 낮다. 같은 실행의 `pg-user-lock`(5.684ms)과는 6.6배 차이다. 영속성을 끈 경우의 차이는 7.7배다.
+2. **매 쓰기를 fsync하는 조건에서는 차이가 4.2배로 줄어든다.** `redis-aof-always`의 평균은 1.369ms, 처리량은 영속성을 끈 경우의 54%다. 커밋마다 WAL을 fsync하는 PostgreSQL과 내구성 조건이 가장 가깝다. 앞 측정의 "약 10배"에는 내구성 설정의 차이가 섞여 있었다.
+3. **거절 요청은 영속성의 영향을 거의 받지 않는다.** 같은 좌석에 요청이 몰리면 첫 요청을 빼고는 키를 바꾸지 않으므로 AOF에 쓸 내용이 없다.
+4. **D안은 두 방식 모두 `pg-user-lock`보다 느렸다.** 서로 다른 사용자의 요청끼리는 충돌이 없으므로 재시도로 얻는 이점이 없고, 낙관적 락은 버전 행을 읽고 쓰는 왕복이 늘어난다. `pg-optimistic`의 재시도는 0회였다.
+5. **`SERIALIZABLE`은 실제 충돌이 없는 요청도 재시도했다.** worker 32에서 모두 다른 사용자, 다른 좌석인데 요청의 7.9~8.6%에 해당하는 재시도가 생겼고 가장 긴 응답은 355~531ms였다. PostgreSQL은 읽은 범위를 인덱스 페이지 같은 더 큰 단위로 추적할 수 있어서, 서로 다른 사용자의 행이 같은 단위에 있으면 충돌로 판정할 수 있다. 행이 거의 없는 정확성 테스트에서는 독립 좌석 요청 1,000건에 재시도가 3,384회 생겼다.
+
+앞 측정과 마찬가지로 전용 서버나 운영 환경의 수치가 아니다. AOF 비용은 디스크의 fsync 속도에 따라 달라진다.
+
+## 재현
+
+```bash
+docker compose -p fairline-comparison -f storage-comparison/compose.yaml up -d --wait
+bash gradlew :storage-comparison:storageComparison
+HOLD_BENCH_VARIANTS=redis,redis-rdb,redis-aof-everysec,redis-aof-always,pg-schedule-lock,pg-user-lock,pg-optimistic,pg-serializable \
+  bash gradlew :storage-comparison:holdLatency   # 약 21분
+```
+
+## 참고
+
+- Redis: [Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+- PostgreSQL: [Transaction Isolation, Serializable](https://www.postgresql.org/docs/current/transaction-iso.html)

@@ -8,6 +8,33 @@ services:
       interval: 1s
       timeout: 3s
       retries: 30
+  redis-rdb:
+    image: redis:7.4-alpine
+    ports: ['127.0.0.1:16380:6379']
+    command: ['redis-server', '--save', '3600 1 300 100 60 10000', '--appendonly', 'no']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  redis-aof-everysec:
+    image: redis:7.4-alpine
+    ports: ['127.0.0.1:16381:6379']
+    command: ['redis-server', '--save', '', '--appendonly', 'yes', '--appendfsync', 'everysec']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  redis-aof-always:
+    image: redis:7.4-alpine
+    ports: ['127.0.0.1:16382:6379']
+    command: ['redis-server', '--save', '', '--appendonly', 'yes', '--appendfsync', 'always']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 1s
+      timeout: 3s
+      retries: 30
   postgres:
     image: postgres:17-alpine
     ports: ['127.0.0.1:15432:5432']
