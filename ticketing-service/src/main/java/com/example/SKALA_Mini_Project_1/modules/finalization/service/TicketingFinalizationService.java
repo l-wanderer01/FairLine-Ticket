@@ -118,6 +118,9 @@ public class TicketingFinalizationService {
             );
         }
 
+        // The UPDATE below locks seat rows in whatever order its plan visits them. Lock them by id first, in the
+        // same order as createBooking, so that a confirmation and a booking of the same seats cannot deadlock.
+        seatRepository.lockSeatsForBooking(context.seatIds());
         seatRepository.reserveSeatsByBookingId(booking.getId());
         // reserveSeatsByBookingId clears the persistence context (clearAutomatically = true),
         // so the booking loaded above is detached here. Changes to it would never be flushed.
