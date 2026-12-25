@@ -196,6 +196,42 @@ public class TicketingFinalizationService {
         return result;
     }
 
+    /**
+     * The payment was approved after it had expired. If its booking is canceled, records a task that requests the refund.
+     */
+    @Transactional
+    public void requestRefundForCanceledBooking(UUID bookingId, UUID paymentId, String pgOrderId, OffsetDateTime markedAt) {
+        Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+                .orElseThrow(() -> new EntityNotFoundException("예약 정보를 찾을 수 없습니다."));
+        if (!BOOKING_STATUS_CANCELED.equalsIgnoreCase(booking.getStatus())) {
+            log.warn("Skip refund request: booking is not canceled. bookingId={}, paymentId={}, status={}",
+                    bookingId, paymentId, booking.getStatus());
+            return;
+        }
+        response(
+                "PAYMENT_REFUND_REQUIRED",
+                booking,
+                loadContext(booking),
+                false,
+                null,
+                paymentId,
+                pgOrderId,
+                null,
+                null,
+                resolveTime(markedAt)
+        );
+    }
+
+    @Transactional
+    public void completeRefund(UUID paymentId, OffsetDateTime refundedAt) {
+        reconciliationTaskService.completeRefundTasks(paymentId, resolveTime(refundedAt));
+    }
+
+    @Transactional
+    public void recordRefundFailure(UUID paymentId, String reason) {
+        reconciliationTaskService.recordRefundFailure(paymentId, reason);
+    }
+
     private InternalBookingFinalizationResponse closeBooking(
             UUID bookingId,
             UUID paymentId,
