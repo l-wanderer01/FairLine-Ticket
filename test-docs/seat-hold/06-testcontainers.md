@@ -49,6 +49,7 @@ bash gradlew :ticketing-service:seatIntegrationTest --tests '*BookingInvariantIn
 | TC-03 | fixture 사용자 100명이 시작 barrier, 성공 정확히 1개, 최종 owner와 각 holds 일치, 20회 반복 |
 | TC-07 | 같은 사용자 8개 좌석 시작 barrier, 성공 정확히 4개, owner/holds/PTTL 검사, 20회 반복 |
 | TC-15 | 실제 300초 TTL을 단축 없이 기다려 소유자 만료 확인, B 재선점·A stale 정리 후 새 선점 |
+| 해제 경쟁(#50) | 만료 좌석이 목록에 남은 상태에서 해제 중 같은 사용자가 재선점. 유효 좌석이 목록에 유지되고 4매 제한이 지켜지는지 검사, 실제 동시 실행 500회. `*SeatReleaseRaceIntegrationTest` |
 | 예약 native query | 실제 예약 항목·금액·TTL 기반 만료 검사 |
 | TC-19 | 두 실제 트랜잭션/커넥션이 충돌 조회 후 저장 전 barrier, 활성 예약 최대 1개 |
 | TC-20 | A Redis·DB 만료 주입→B 재선점/예약→A/B 확정 양 순서. DB 확정 최대 1개 및 응답/커밋 상태 일치 |
