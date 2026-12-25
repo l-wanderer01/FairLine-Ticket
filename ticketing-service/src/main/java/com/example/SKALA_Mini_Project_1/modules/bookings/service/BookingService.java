@@ -49,6 +49,10 @@ public class BookingService {
             throw new IllegalArgumentException("좌석은 최대 4매까지만 선택할 수 있습니다.");
         }
 
+        // Serialize bookings of the same seats: a concurrent request waits here until this transaction ends,
+        // then its conflict check below sees the committed booking (Read Committed, per statement).
+        seatRepository.lockSeatsForBooking(new ArrayList<>(uniqueSeatIds));
+
         List<SeatBookingView> seatViews = seatRepository.findSeatBookingViews(request.getConcertId(), new ArrayList<>(uniqueSeatIds));
         if (seatViews.size() != uniqueSeatIds.size()) {
             throw new IllegalArgumentException("유효하지 않은 좌석이 포함되어 있습니다.");
