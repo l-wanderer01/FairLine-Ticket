@@ -1,43 +1,59 @@
 # incident-api
 
-이 디렉토리는 운영자가 장애 현황을 조회하고 상태를 바꾸는 API를 제공하는 Spring Boot 서비스입니다. 프론트의 운영 화면에서 호출하는 백엔드라고 보면 됩니다.
+운영 화면에서 장애 목록·상세와 분석 이력을 조회하고 확인·해결·재분석을 요청할 수 있게 하는 API 서비스입니다.
 
-## 이 서비스가 하는 일
+## 책임과 연동
 
-- 장애 목록 조회
-- 장애 상세 조회
-- 분석 버전 조회
-- 장애 상태 전이 처리
-- 재분석 요청 처리
+`incident` 스키마를 읽고 운영 상태·재분석 대기 버전을 변경합니다. 탐지는 `incident-detector`, LLM 호출은 `incident-agent`가 수행합니다. 재분석 요청 응답은 분석 완료 응답이 아닙니다.
 
-## 처음 보면 좋은 파일
+## 주요 처리 흐름
 
-- `src/main/java/.../IncidentApiApplication.java`: 서비스 시작점
-- `src/main/java/.../controller/IncidentController.java`: 운영 API 엔드포인트
-- `src/main/java/.../service/IncidentQueryService.java`: 조회 로직
-- `src/main/java/.../service/IncidentCommandService.java`: 상태 변경/재분석 로직
-- `src/main/java/.../dto/`: 프론트 응답 모델
+1. 운영 화면이 장애 목록·상세·분석 버전을 요청합니다.
+2. 확인 요청은 장애를 `ACKNOWLEDGED`, 해결 요청은 `RESOLVED`로 갱신합니다.
+3. 재분석 요청은 새 `PENDING` 분석 버전을 저장합니다.
+4. agent가 새 버전을 처리한 뒤 운영 화면에서 결과와 분석 상태를 조회합니다.
 
-## 디렉토리 구조
+## 핵심 동작과 변경 시 확인할 점
 
-```text
-incident-api/
-├── build.gradle
-├── Dockerfile
-├── src/
-│   └── main/
-│       ├── java/com/example/incident/api/
-│       │   ├── config/         JPA 설정
-│       │   ├── controller/     장애 운영 API, 예외 처리
-│       │   ├── domain/         장애와 분석 버전 엔티티
-│       │   ├── dto/            응답/요청 모델
-│       │   └── service/        조회와 명령 처리
-│       └── resources/
-└── README.md
+- 확인 처리는 `OPEN` 또는 `ANALYZED`에서 허용합니다. 이미 해결한 장애를 다시 해결하려는 요청은 거절합니다.
+- 장애 상태와 분석 버전의 상태는 별도입니다. API 소비자는 재분석 접수와 분석 완료를 구분해야 합니다.
+- detector·agent·api가 같은 `incident` 테이블을 사용합니다. 엔티티·응답·분석 스키마 변경 시 세 모듈을 함께 확인합니다.
+
+## 주요 인터페이스
+
+| 경로 | 역할 |
+| --- | --- |
+| `GET /ops/incidents` | 페이지 목록·필터 |
+| `GET /ops/incidents/{incidentId}` | 상세 |
+| `GET /ops/incidents/{incidentId}/analyses` | 분석 버전 |
+| `POST /ops/incidents/{incidentId}/reanalyze` | 재분석 접수 |
+| `POST /ops/incidents/{incidentId}/acknowledge` | 장애 확인 |
+| `POST /ops/incidents/{incidentId}/resolve` | 해결 처리 |
+
+요청 필드와 응답 형식은 아래 컨트롤러·DTO를 기준으로 확인합니다.
+
+## 실행과 설정
+
+PostgreSQL `incident` 스키마와 `DB_*` 설정이 필요합니다. 목록 조회만 확인할 때는 agent나 OpenAI 키 없이 초기화 데이터를 사용할 수 있습니다. 프론트는 Vite의 `/ops/incidents` 프록시를 통해 접근합니다.
+
+명령은 저장소 루트에서 실행합니다. `.env`, DB 초기화, CDC 등록 순서는 [로컬 실행 가이드](../infra/README.md#로컬-실행-및-단계별-검증)를 따릅니다. `.env`에 값을 추가할 때는 Compose의 `environment` 전달 여부도 확인합니다.
+
+```bash
+docker compose up -d --build incident-api
+docker compose logs --tail=100 incident-api
 ```
 
-## 구조를 읽는 방법
+Compose 호스트 포트는 `18088`입니다. 이미지를 다시 빌드할 때 필요한 의존 서비스는 먼저 실행해야 합니다.
 
-- 프론트가 어떤 API를 쓰는지 보려면 `controller/`
-- 읽기 전용 기능은 `IncidentQueryService`
-- 상태 변경이나 재분석 요청은 `IncidentCommandService`
+## 코드를 읽는 순서
+
+1. [IncidentController.java](src/main/java/com/example/incident/api/controller/IncidentController.java): API·요청 DTO
+2. [IncidentQueryService.java](src/main/java/com/example/incident/api/service/IncidentQueryService.java): 목록·상세 조회
+3. [IncidentCommandService.java](src/main/java/com/example/incident/api/service/IncidentCommandService.java): 상태 변경·재분석 접수
+4. [GlobalExceptionHandler.java](src/main/java/com/example/incident/api/controller/GlobalExceptionHandler.java): 없는 장애·상태 충돌의 응답
+
+## 검증
+
+`curl -fsS "http://localhost:18088/ops/incidents?page=0&size=20"`로 목록을 확인합니다. [목업 데이터](../infra/postgres/README.md)로 상세·분석 이력을 확인할 수 있습니다. 실제 재분석은 agent 실행 후 새 버전의 완료까지 확인합니다. 현재 이 모듈에는 별도 테스트 소스가 없습니다.
+
+[전체 서비스 개요](../README.md)

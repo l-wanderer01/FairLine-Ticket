@@ -118,6 +118,9 @@ public class TicketingFinalizationService {
             );
         }
 
+        // The UPDATE below locks seat rows in whatever order its plan visits them. Lock them by id first, in the
+        // same order as createBooking, so that a confirmation and a booking of the same seats cannot deadlock.
+        seatRepository.lockSeatsForBooking(context.seatIds());
         seatRepository.reserveSeatsByBookingId(booking.getId());
         // reserveSeatsByBookingId clears the persistence context (clearAutomatically = true),
         // so the booking loaded above is detached here. Changes to it would never be flushed.
@@ -147,6 +150,19 @@ public class TicketingFinalizationService {
 
     @Transactional
     public InternalBookingFinalizationResponse cancelBooking(InternalBookingCancelRequest request) {
+        return cancelBooking(request, false);
+    }
+
+    /**
+     * Cancels a booking whose payment has already been refunded. Unlike {@link #cancelBooking},
+     * a CONFIRMED booking is canceled as well and its seats go back on sale.
+     */
+    @Transactional
+    public InternalBookingFinalizationResponse cancelRefundedBooking(InternalBookingCancelRequest request) {
+        return cancelBooking(request, true);
+    }
+
+    private InternalBookingFinalizationResponse cancelBooking(InternalBookingCancelRequest request, boolean refunded) {
         OffsetDateTime canceledAt = resolveTime(request.canceledAt());
         InternalBookingFinalizationResponse result = closeBooking(
                 request.bookingId(),
@@ -154,6 +170,7 @@ public class TicketingFinalizationService {
                 request.pgOrderId(),
                 request.reasonCode(),
                 canceledAt,
+                refunded,
                 "CANCELED_BY_PAYMENT",
                 "ALREADY_CANCELED"
         );
@@ -172,6 +189,7 @@ public class TicketingFinalizationService {
                 request.pgOrderId(),
                 request.reasonCode(),
                 expiredAt,
+                false,
                 "EXPIRED_BY_PAYMENT",
                 "ALREADY_EXPIRED_OR_CANCELED"
         );
@@ -181,12 +199,49 @@ public class TicketingFinalizationService {
         return result;
     }
 
+    /**
+     * The payment was approved after it had expired. If its booking is canceled, records a task that requests the refund.
+     */
+    @Transactional
+    public void requestRefundForCanceledBooking(UUID bookingId, UUID paymentId, String pgOrderId, OffsetDateTime markedAt) {
+        Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+                .orElseThrow(() -> new EntityNotFoundException("예약 정보를 찾을 수 없습니다."));
+        if (!BOOKING_STATUS_CANCELED.equalsIgnoreCase(booking.getStatus())) {
+            log.warn("Skip refund request: booking is not canceled. bookingId={}, paymentId={}, status={}",
+                    bookingId, paymentId, booking.getStatus());
+            return;
+        }
+        response(
+                "PAYMENT_REFUND_REQUIRED",
+                booking,
+                loadContext(booking),
+                false,
+                null,
+                paymentId,
+                pgOrderId,
+                null,
+                null,
+                resolveTime(markedAt)
+        );
+    }
+
+    @Transactional
+    public void completeRefund(UUID paymentId, OffsetDateTime refundedAt) {
+        reconciliationTaskService.completeRefundTasks(paymentId, resolveTime(refundedAt));
+    }
+
+    @Transactional
+    public void recordRefundFailure(UUID paymentId, String reason) {
+        reconciliationTaskService.recordRefundFailure(paymentId, reason);
+    }
+
     private InternalBookingFinalizationResponse closeBooking(
             UUID bookingId,
             UUID paymentId,
             String pgOrderId,
             String reasonCode,
             OffsetDateTime processedAt,
+            boolean refunded,
             String successOutcome,
             String noopOutcome
     ) {
@@ -194,8 +249,9 @@ public class TicketingFinalizationService {
                 .orElseThrow(() -> new EntityNotFoundException("예약 정보를 찾을 수 없습니다."));
 
         BookingContext context = loadContext(booking);
+        boolean wasConfirmed = BOOKING_STATUS_CONFIRMED.equalsIgnoreCase(booking.getStatus());
 
-        if (BOOKING_STATUS_CONFIRMED.equalsIgnoreCase(booking.getStatus())) {
+        if (wasConfirmed && !refunded) {
             return response(
                     "BOOKING_ALREADY_CONFIRMED",
                     booking,
@@ -228,8 +284,15 @@ public class TicketingFinalizationService {
         booking.setStatus(BOOKING_STATUS_CANCELED);
         booking.setCanceledAt(processedAt);
 
+        // Wait for a concurrent confirmation of the same seats, so that the release below
+        // (a new statement, Read Committed) sees whether another booking has been confirmed.
+        seatRepository.lockSeatsForBooking(context.seatIds());
         seatRepository.releaseSeatHoldsByBookingId(bookingId);
-        scheduleSeatCleanupAfterCommit(context.concertId(), booking.getScheduleId(), booking.getUserId());
+        if (!wasConfirmed) {
+            // Holds of a confirmed booking were removed at confirmation. Any hold the user has now
+            // belongs to a new seat selection and must stay.
+            scheduleSeatCleanupAfterCommit(context.concertId(), booking.getScheduleId(), booking.getUserId());
+        }
 
         return response(
                 successOutcome,
