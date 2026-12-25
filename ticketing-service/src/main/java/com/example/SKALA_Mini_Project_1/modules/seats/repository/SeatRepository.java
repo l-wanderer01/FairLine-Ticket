@@ -158,6 +158,7 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
      * Locks the requested seat rows until the surrounding transaction ends.
      * Ordered by id so that concurrent multi-seat requests acquire locks in the same order (no deadlock).
      * Must be called inside the booking transaction, before the active-conflict check (TC-19 / INV-06).
+     * Booking confirmation takes the same locks before it updates the seats, for the same reason.
      */
     @Query(
             value = """
