@@ -24,7 +24,7 @@ Redis는 만료되는 임시 소유권과 사용자별 선점 목록을, Postgre
 - 단일 선점은 같은 사용자가 재요청하면 해제되는 토글입니다. 재시도를 무조건 멱등한 선점으로 취급하면 안 됩니다.
 - 일괄 선점은 좌석별 Lua 호출과 실패 보상으로 구성됩니다. 전체 요청이 하나의 Redis 원자 연산인 것은 아닙니다.
 - 예약에는 같은 회차의 본인 선점 좌석만 포함하며 만료 시각은 선택 좌석 중 최소 잔여 TTL을 기준으로 정합니다.
-- 현재 확정 로직은 Redis 선점이 없거나 만료돼도 경고 후 진행합니다. 동시 예약·늦은 확정의 안전성이 검증됐다는 의미는 아니며 관련 경계 조건은 테스트 문서에서 확인합니다.
+- 확정 시 Redis 선점이 없거나 만료됐으면 좌석 겹침 여부와 관계없이 확정을 거절하고(`INVALID_HOLD`) 예약을 취소하며 정합성 작업을 기록합니다. 동시 예약은 예약 생성 시 좌석 행 잠금으로 막습니다. 관련 경계 조건은 테스트 문서에서 확인합니다.
 - 결제 이벤트는 Inbox로 중복을 확인하고 예약 결과는 Outbox로 기록합니다. DB 커밋과 Redis 정리는 별도 단계이므로 응답뿐 아니라 양쪽 상태를 함께 검증합니다.
 
 ## 주요 인터페이스
@@ -62,8 +62,13 @@ Compose 호스트 포트는 `18084`입니다. 이미지를 다시 빌드할 때 
 5. [PaymentEventConsumer.java](src/main/java/com/example/SKALA_Mini_Project_1/kafka/PaymentEventConsumer.java): 결제 이벤트 처리
 6. [ReconciliationTaskService.java](src/main/java/com/example/SKALA_Mini_Project_1/modules/reconciliation/service/ReconciliationTaskService.java): 불일치 점검·재처리
 
+## 좌석 테스트용 단독 실행
+
+Redis·PostgreSQL만 사용하는 `seat-test` 프로필과 기능별 검증 한계는
+[단독 실행 의존성 안내](../test-docs/seat-hold/01-standalone-dependencies.md)를 참고하세요.
+
 ## 검증
 
-`./gradlew :ticketing-service:test :shared-kernel:test`는 기존 팬 점수·Redis 저장소 테스트를 실행합니다. 좌석 동시성 통합 테스트 통과를 뜻하지 않습니다. [좌석 선점 테스트 문서](../test-docs/seat-hold/README.md)에 따라 소유권·TTL·예약·좌석·이벤트를 함께 검증하고, 결제 이후에는 성공 화면 외에 예약의 `CONFIRMED` 상태를 재조회합니다.
+`./gradlew :ticketing-service:test :shared-kernel:test`는 팬 점수·Redis 저장소 등 단위 테스트를 실행합니다. 실제 Redis·PostgreSQL로 좌석 선점·동시 예약·늦은 확정을 검증하는 통합 회귀는 `./gradlew :ticketing-service:seatIntegrationTest`(Testcontainers, Docker 필요)로 실행합니다. [좌석 선점 테스트 문서](../test-docs/seat-hold/README.md)에 따라 소유권·TTL·예약·좌석·이벤트를 함께 검증하고, 결제 이후에는 성공 화면 외에 예약의 `CONFIRMED` 상태를 재조회합니다.
 
 [전체 서비스 개요](../README.md)

@@ -86,8 +86,12 @@ public class TicketingFinalizationService {
 
         HoldValidationResult holdValidation = validateHold(context);
         if (!holdValidation.valid()) {
+            // Policy: a seat hold lives only for its Redis TTL (5 minutes). Once it has expired,
+            // the hold is canceled, so the booking is never confirmed, whether or not another
+            // booking has taken the seat. Seats are not released here: they may already be held
+            // or reserved by another booking.
             log.warn(
-                    "Proceeding booking confirmation with expired or missing Redis hold. bookingId={}, paymentId={}, userId={}, concertId={}, scheduleId={}, seatIds={}, details={}",
+                    "Rejecting booking confirmation with expired or missing Redis hold. bookingId={}, paymentId={}, userId={}, concertId={}, scheduleId={}, seatIds={}, details={}",
                     booking.getId(),
                     request.paymentId(),
                     booking.getUserId(),
@@ -96,19 +100,40 @@ public class TicketingFinalizationService {
                     context.seatIds(),
                     holdValidation.details()
             );
+            booking.setStatus(BOOKING_STATUS_CANCELED);
+            booking.setCanceledAt(processedAt);
+            ticketingOutboxRecorder.record("booking.expired", booking.getId(), request.paymentId(), null, processedAt);
+            // INVALID_HOLD is recorded as a reconciliation task for the payment follow-up (refund).
+            return response(
+                    "INVALID_HOLD",
+                    booking,
+                    context,
+                    false,
+                    null,
+                    request.paymentId(),
+                    request.pgOrderId(),
+                    request.pgPaymentKey(),
+                    request.amount(),
+                    processedAt
+            );
         }
 
         seatRepository.reserveSeatsByBookingId(booking.getId());
-        booking.setStatus(BOOKING_STATUS_CONFIRMED);
-        booking.setConfirmedAt(processedAt);
+        // reserveSeatsByBookingId clears the persistence context (clearAutomatically = true),
+        // so the booking loaded above is detached here. Changes to it would never be flushed.
+        // Reload a managed instance and apply the confirmation to that instance only.
+        Booking confirmed = bookingRepository.findById(booking.getId())
+                .orElseThrow(() -> new EntityNotFoundException("예약 정보를 찾을 수 없습니다."));
+        confirmed.setStatus(BOOKING_STATUS_CONFIRMED);
+        confirmed.setConfirmedAt(processedAt);
 
-        fanScoreService.applyConfirmedBookingScore(booking.getId(), booking.getUserId());
-        ticketingOutboxRecorder.record("booking.confirmed", booking.getId(), request.paymentId(), null, processedAt);
-        scheduleSeatCleanupAfterCommit(context.concertId(), booking.getScheduleId(), booking.getUserId());
+        fanScoreService.applyConfirmedBookingScore(confirmed.getId(), confirmed.getUserId());
+        ticketingOutboxRecorder.record("booking.confirmed", confirmed.getId(), request.paymentId(), null, processedAt);
+        scheduleSeatCleanupAfterCommit(context.concertId(), confirmed.getScheduleId(), confirmed.getUserId());
 
         return response(
                 "CONFIRMED",
-                booking,
+                confirmed,
                 context,
                 holdValidation.valid(),
                 null,
