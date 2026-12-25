@@ -52,13 +52,15 @@ class StorageComparisonTest {
         connection.afterPropertiesSet();
         redis = new StringRedisTemplate(connection);
         assertThat(redis.execute((org.springframework.data.redis.core.RedisCallback<String>) c -> c.ping())).isEqualTo("PONG");
-        timings.add("backend,scenario,requests,successes,elapsed_ms,p50_ms,p95_ms,p99_ms,requests_per_second");
+        timings.add("backend,scenario,requests,successes,elapsed_ms,p50_ms,p95_ms,p99_ms,requests_per_second,retries");
     }
 
     static Stream<Backend> backends() {
         return Stream.of(new Backend("redis", new RedisReservationStore(redis)),
                 new Backend("postgresql", new JdbcReservationStore(dataSource)),
-                new Backend("postgresql-user-lock", new JdbcUserLockReservationStore(dataSource)));
+                new Backend("postgresql-user-lock", new JdbcUserLockReservationStore(dataSource)),
+                new Backend("postgresql-optimistic", new JdbcOptimisticReservationStore(dataSource)),
+                new Backend("postgresql-serializable", new JdbcSerializableReservationStore(dataSource)));
     }
 
     @AfterAll
@@ -236,10 +238,12 @@ class StorageComparisonTest {
 
     private static void record(Backend backend, String scenario, Sample<?> sample, long successes) {
         var sorted = sample.nanos.stream().sorted().toList();
-        String row = String.format(java.util.Locale.ROOT, "%s,%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.1f",
+        String row = String.format(java.util.Locale.ROOT, "%s,%s,%d,%d,%.3f,%.3f,%.3f,%.3f,%.1f,%d",
                 backend.name, scenario, sample.values.size(), successes, sample.elapsed / 1e6,
                 percentile(sorted, .50), percentile(sorted, .95), percentile(sorted, .99),
-                sample.values.size() * 1e9 / sample.elapsed);
+                sample.values.size() * 1e9 / sample.elapsed,
+                // Each test creates its own store, so this counts the retries of the current test.
+                backend.store instanceof JdbcRetryingReservationStore store ? store.retries() : 0);
         timings.add(row);
         System.out.println(row);
     }

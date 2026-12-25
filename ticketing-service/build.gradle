@@ -26,6 +26,7 @@ dependencies {
     testImplementation 'org.testcontainers:junit-jupiter'
     testImplementation 'org.testcontainers:postgresql'
     testImplementation 'org.springframework.boot:spring-boot-starter-aop'
+    testImplementation project(':storage-comparison')
     testImplementation 'org.testcontainers:junit-jupiter'
     testImplementation 'org.testcontainers:postgresql'
 }
@@ -47,10 +48,33 @@ tasks.register('seatIntegrationTest', Test) {
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
-    useJUnitPlatform { includeTags 'seat-integration' }
+    useJUnitPlatform {
+        includeTags 'seat-integration'
+        excludeTags 'seat-benchmark'
+    }
     maxParallelForks = 1
     systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
     testLogging { events 'passed', 'failed', 'skipped' }
     // Do not ignore failures: TC-19/20 must keep the regression gate red until fixed.
     systemProperty 'api.version', '1.44'
+}
+
+tasks.register('seatRowLockBenchmark', Test) {
+    description = 'Measures the seat row lock of booking creation and its contention with finalization.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'seat-benchmark' }
+    maxParallelForks = 1
+    outputs.upToDateWhen { false }
+    testLogging { events 'passed', 'failed'; showStandardStreams = true }
+    systemProperty 'api.version', '1.44'
+}
+
+tasks.register('seatLoadClasspath') {
+    description = 'Prints the classpath of SeatLoadServer for test-infra/seat-hold/load.'
+    group = 'verification'
+    def path = sourceSets.test.runtimeClasspath
+    dependsOn path
+    doLast { println path.asPath }
 }

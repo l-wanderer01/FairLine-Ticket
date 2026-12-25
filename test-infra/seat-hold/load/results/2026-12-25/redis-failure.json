@@ -1,0 +1,273 @@
+[
+  {
+    "persistence": "none",
+    "stop": "stop",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 512,
+    "service_ready_ms": 3631,
+    "ttl_ms_before_after": [
+      298424,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 INVALID_HOLD": 25
+    },
+    "payment_confirmed_state": {
+      "CANCELED (seat AVAILABLE)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "none",
+    "stop": "kill",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 24471,
+    "service_ready_ms": 27614,
+    "ttl_ms_before_after": [
+      298931,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 INVALID_HOLD": 25
+    },
+    "payment_confirmed_state": {
+      "CANCELED (seat AVAILABLE)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0,
+    "during_outage": {
+      "hold": {
+        "responses": {
+          "401 401": 3
+        },
+        "mean_ms": 4772,
+        "max_ms": 4796
+      },
+      "confirm": {
+        "responses": {
+          "500 500": 1
+        },
+        "mean_ms": 4806,
+        "max_ms": 4806
+      },
+      "booking": {
+        "responses": {
+          "401 401": 1
+        },
+        "mean_ms": 4784,
+        "max_ms": 4784
+      },
+      "booking_status_after_failed_confirm": {
+        "HOLDING (seat AVAILABLE)": "1"
+      }
+    }
+  },
+  {
+    "persistence": "rdb-default",
+    "stop": "stop",
+    "holds_before": 100,
+    "holds_after": 100,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 465,
+    "service_ready_ms": 475,
+    "ttl_ms_before_after": [
+      299051,
+      298390
+    ],
+    "other_user_holds_booked_seat": {
+      "409 conflict": 25
+    },
+    "other_user_then_books": {
+      "409 409": 1
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 released": 25
+    },
+    "then_payment_confirmed": {
+      "200 INVALID_HOLD": 25
+    },
+    "owner_books_held_seat": {
+      "201 HOLDING": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "rdb-default",
+    "stop": "kill",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 407,
+    "service_ready_ms": 3537,
+    "ttl_ms_before_after": [
+      298963,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 INVALID_HOLD": 25
+    },
+    "payment_confirmed_state": {
+      "CANCELED (seat AVAILABLE)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "aof-everysec",
+    "stop": "stop",
+    "holds_before": 100,
+    "holds_after": 100,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 495,
+    "service_ready_ms": 3695,
+    "ttl_ms_before_after": [
+      299124,
+      295281
+    ],
+    "other_user_holds_booked_seat": {
+      "409 conflict": 25
+    },
+    "other_user_then_books": {
+      "409 409": 1
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 released": 25
+    },
+    "then_payment_confirmed": {
+      "200 INVALID_HOLD": 25
+    },
+    "owner_books_held_seat": {
+      "201 HOLDING": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "aof-everysec",
+    "stop": "kill",
+    "holds_before": 100,
+    "holds_after": 100,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 448,
+    "service_ready_ms": 2010,
+    "ttl_ms_before_after": [
+      299040,
+      296846
+    ],
+    "other_user_holds_booked_seat": {
+      "409 conflict": 25
+    },
+    "other_user_then_books": {
+      "409 409": 1
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 released": 25
+    },
+    "then_payment_confirmed": {
+      "200 INVALID_HOLD": 25
+    },
+    "owner_books_held_seat": {
+      "201 HOLDING": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "aof-everysec",
+    "stop": "recreate",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 516,
+    "service_ready_ms": 3704,
+    "ttl_ms_before_after": [
+      299029,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 INVALID_HOLD": 25
+    },
+    "payment_confirmed_state": {
+      "CANCELED (seat AVAILABLE)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0
+  }
+]
