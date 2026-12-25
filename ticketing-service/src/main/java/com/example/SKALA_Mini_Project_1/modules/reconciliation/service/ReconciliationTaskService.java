@@ -2,16 +2,18 @@ package com.example.SKALA_Mini_Project_1.modules.reconciliation.service;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.example.SKALA_Mini_Project_1.modules.events.service.TicketingOutboxRecorder;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingFinalizationResponse;
 import com.example.SKALA_Mini_Project_1.modules.reconciliation.domain.ReconciliationTask;
 import com.example.SKALA_Mini_Project_1.modules.reconciliation.domain.ReconciliationTaskStatus;
@@ -33,7 +35,17 @@ public class ReconciliationTaskService {
             ReconciliationTaskStatus.RETRY_WAIT,
             ReconciliationTaskStatus.WAITING_MANUAL_APPROVAL
     );
+    /** The payment is approved but the booking is canceled: the payment must be refunded. */
+    private static final Set<String> REFUND_MISMATCH_TYPES = Set.of(
+            "INVALID_HOLD",
+            "BOOKING_ALREADY_CANCELED",
+            "PAYMENT_REFUND_REQUIRED"
+    );
+    private static final int BATCH_SIZE = 50;
+    private static final int LAST_ERROR_MAX_LENGTH = 1000;
+
     private final ReconciliationTaskRepository reconciliationTaskRepository;
+    private final TicketingOutboxRecorder ticketingOutboxRecorder;
     @Value("${ticketing.reconciliation.retry.max-auto-retry-count:3}")
     private int maxAutoRetryCount;
     @Value("${ticketing.reconciliation.retry.wait-ms:60000}")
@@ -133,20 +145,34 @@ public class ReconciliationTaskService {
 
     @Transactional
     public void processRequestedTasks() {
-        List<ReconciliationTask> tasks = reconciliationTaskRepository.findTop50ByStatusInOrderByRequestedAtAsc(
-                Arrays.asList(ReconciliationTaskStatus.REQUESTED, ReconciliationTaskStatus.RETRY_WAIT)
-        );
-        if (tasks.isEmpty()) {
-            return;
-        }
-
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        for (ReconciliationTask task : tasks) {
-            if (!isDue(task, now)) {
-                continue;
-            }
+        for (ReconciliationTask task : reconciliationTaskRepository.findDueForUpdate(now, Limit.of(BATCH_SIZE))) {
             processOneTask(task, now);
         }
+    }
+
+    /** Called when payment-service reports the refund, whoever started it (this service, the user or an operator). */
+    @Transactional
+    public void completeRefundTasks(UUID paymentId, OffsetDateTime refundedAt) {
+        for (ReconciliationTask task : findActiveRefundTasks(paymentId)) {
+            task.setStatus(ReconciliationTaskStatus.COMPLETED);
+            task.setCompletedAt(refundedAt);
+            task.setNextRetryAt(null);
+            task.setLastError(null);
+        }
+    }
+
+    /** Keeps the reason for operators. The retry schedule of the task decides when the refund is requested again. */
+    @Transactional
+    public void recordRefundFailure(UUID paymentId, String reason) {
+        for (ReconciliationTask task : findActiveRefundTasks(paymentId)) {
+            task.setLastError(truncate("Refund failed: " + reason));
+        }
+    }
+
+    private List<ReconciliationTask> findActiveRefundTasks(UUID paymentId) {
+        return reconciliationTaskRepository.findByPaymentIdAndMismatchTypeInAndStatusIn(
+                paymentId, REFUND_MISMATCH_TYPES, ACTIVE_STATUSES);
     }
 
     @Transactional
@@ -161,6 +187,8 @@ public class ReconciliationTaskService {
         }
 
         task.setStatus(ReconciliationTaskStatus.REQUESTED);
+        // Start a new round of automatic attempts; otherwise the task would go straight back to manual approval.
+        task.setRetryCount(0);
         task.setCompletedAt(null);
         task.setNextRetryAt(null);
         task.setLastError(null);
@@ -168,13 +196,14 @@ public class ReconciliationTaskService {
     }
 
     private void processOneTask(ReconciliationTask task, OffsetDateTime now) {
-        int nextRetryCount = (task.getRetryCount() == null ? 0 : task.getRetryCount()) + 1;
+        int retryCount = task.getRetryCount() == null ? 0 : task.getRetryCount();
+        int nextRetryCount = retryCount + 1;
         task.setStatus(ReconciliationTaskStatus.RUNNING);
         task.setLastProcessedAt(now);
-        task.setRetryCount(nextRetryCount);
 
         try {
             if ("BOOKING_ALREADY_CONFIRMED".equalsIgnoreCase(task.getMismatchType())) {
+                task.setRetryCount(nextRetryCount);
                 task.setStatus(ReconciliationTaskStatus.COMPLETED);
                 task.setCompletedAt(now);
                 task.setNextRetryAt(null);
@@ -182,19 +211,30 @@ public class ReconciliationTaskService {
                 return;
             }
 
-            if (nextRetryCount < maxAutoRetryCount) {
+            if (retryCount < maxAutoRetryCount && isRefundable(task)) {
+                // payment-service refunds the payment and answers with an event whose toStatus is REFUNDED,
+                // which completes this task. Without an answer the request is sent again after the wait.
+                ticketingOutboxRecorder.record(
+                        "booking.refund_requested",
+                        task.getBookingId(),
+                        task.getPaymentId(),
+                        "{\"reason\":\"" + task.getMismatchType() + "\"}",
+                        now
+                );
+                task.setRetryCount(nextRetryCount);
                 task.setStatus(ReconciliationTaskStatus.RETRY_WAIT);
                 task.setNextRetryAt(now.plusNanos(retryWaitMs * 1_000_000));
-                task.setLastError("Retry scheduled for mismatch: " + task.getMismatchType());
                 return;
             }
 
             task.setStatus(ReconciliationTaskStatus.WAITING_MANUAL_APPROVAL);
             task.setNextRetryAt(null);
-            task.setLastError("Manual follow-up required for mismatch: " + task.getMismatchType());
+            task.setLastError(truncate("Manual follow-up required for mismatch: " + task.getMismatchType()
+                    + (task.getLastError() == null ? "" : ". " + task.getLastError())));
         } catch (Exception e) {
             log.error("Failed to process reconciliation task. taskId={}", task.getId(), e);
-            task.setLastError(e.getMessage());
+            task.setLastError(truncate(e.getMessage()));
+            task.setRetryCount(nextRetryCount);
 
             if (nextRetryCount >= maxAutoRetryCount) {
                 task.setStatus(ReconciliationTaskStatus.FAILED_PERMANENT);
@@ -208,18 +248,16 @@ public class ReconciliationTaskService {
         }
     }
 
-    private boolean isDue(ReconciliationTask task, OffsetDateTime now) {
-        if (task.getStatus() == ReconciliationTaskStatus.REQUESTED) {
-            return true;
-        }
+    private boolean isRefundable(ReconciliationTask task) {
+        return task.getPaymentId() != null && REFUND_MISMATCH_TYPES.contains(task.getMismatchType());
+    }
 
-        return task.getStatus() == ReconciliationTaskStatus.RETRY_WAIT
-                && (task.getNextRetryAt() == null || !task.getNextRetryAt().isAfter(now));
+    private String truncate(String text) {
+        return text == null || text.length() <= LAST_ERROR_MAX_LENGTH ? text : text.substring(0, LAST_ERROR_MAX_LENGTH);
     }
 
     private boolean isMismatchOutcome(String outcome) {
-        return "INVALID_HOLD".equalsIgnoreCase(outcome)
-                || "BOOKING_ALREADY_CANCELED".equalsIgnoreCase(outcome)
+        return REFUND_MISMATCH_TYPES.contains(outcome)
                 || "BOOKING_ALREADY_CONFIRMED".equalsIgnoreCase(outcome);
     }
 

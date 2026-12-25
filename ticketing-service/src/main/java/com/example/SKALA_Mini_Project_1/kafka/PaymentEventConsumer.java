@@ -113,7 +113,26 @@ public class PaymentEventConsumer {
                 ticketingFinalizationService.expireBooking(request);
                 log.info("Expiration triggered by PAYMENT_EXPIRED. bookingId={}", event.bookingId());
             }
+            case "REFUND_REQUIRED_MARKED" -> ticketingFinalizationService.requestRefundForCanceledBooking(
+                    event.bookingId(), event.paymentId(), event.pgOrderId(), occurredAt);
+            case "REFUND_FAILED" -> ticketingFinalizationService.recordRefundFailure(
+                    event.paymentId(), extractText(event.payloadJson(), "reason"));
             default -> log.debug("Unhandled event type in ticketing consumer: {}", event.eventType());
+        }
+
+        if ("REFUNDED".equals(event.toStatus())) {
+            ticketingFinalizationService.completeRefund(event.paymentId(), occurredAt);
+        }
+    }
+
+    private String extractText(String payloadJson, String field) {
+        if (payloadJson == null || payloadJson.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(payloadJson).path(field).asText(null);
+        } catch (Exception e) {
+            return null;
         }
     }
 
