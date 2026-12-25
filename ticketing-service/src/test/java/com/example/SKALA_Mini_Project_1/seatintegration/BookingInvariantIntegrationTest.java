@@ -193,24 +193,81 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
     }
 
     @Test
-    void expiredHoldIsNeverConfirmedEvenWithoutCompetingBooking() throws Exception {
+    void expiredBookingIsNeverConfirmedEvenWithoutCompetingBooking() throws Exception {
         seats.reserveSeatTemporary(301L, 401L, 101L);
         UUID id = bookings.createBooking(101L, request()).getBookingId();
         // Boundary injection, distinct from TC-15's real 5-minute wait.
         redis.expire(key(401), java.time.Duration.ofMillis(1));
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(3)).until(() -> owner(401) == null);
+        jdbc.update("update ticketing.bookings set expires_at=now()-interval '1 second' where id=?", id);
         var response = finalizations.confirmBooking(confirm(id));
         String stored = jdbc.queryForObject("select status from ticketing.bookings where id=?", String.class, id);
-        org.junit.jupiter.api.Assertions.assertAll("expired hold confirmation is rejected",
+        org.junit.jupiter.api.Assertions.assertAll("expired booking confirmation is rejected",
                 () -> assertThat(response.outcome()).isEqualTo("INVALID_HOLD"),
                 () -> assertThat(stored).as("response bookingStatus must match committed DB")
                         .isEqualTo(response.bookingStatus()).isEqualTo("CANCELED"),
                 () -> assertThat(jdbc.queryForObject("select status from concert.seats where id=401", String.class))
-                        .as("expired hold must not reserve the seat").isNotEqualTo("RESERVED"),
+                        .as("expired booking must not reserve the seat").isNotEqualTo("RESERVED"),
                 () -> assertThat(confirmedEvents(id)).as("no booking.confirmed outbox event").isZero(),
                 () -> assertThat(jdbc.queryForObject("select count(*) from ticketing.ticketing_outbox "
                         + "where booking_id=? and event_type='booking.expired'", Long.class, id)).isEqualTo(1),
                 () -> assertThat(reconciliationTasks(id, "INVALID_HOLD")).isEqualTo(1));
+    }
+
+    @Test
+    void lostRedisHoldDoesNotRejectAValidBooking() throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID id = bookings.createBooking(101L, request()).getBookingId();
+        // Redis restarted without its data: every key is gone, the booking in the database is still valid.
+        redis.getConnectionFactory().getConnection().serverCommands().flushDb();
+        // Another user can take the hold now, but cannot book the seat.
+        seats.reserveSeatTemporary(301L, 401L, 102L);
+        CreateBookingRequest request = request();
+        assertThatThrownBy(() -> bookings.createBooking(102L, request)).isInstanceOf(IllegalStateException.class);
+        var response = finalizations.confirmBooking(confirm(id));
+        org.junit.jupiter.api.Assertions.assertAll("valid booking without a hold",
+                () -> assertThat(response.outcome()).isEqualTo("CONFIRMED"),
+                () -> assertThat(bookingStatus(id)).isEqualTo("CONFIRMED"),
+                () -> assertThat(seatStatus(401)).isEqualTo("RESERVED"),
+                () -> assertThat(confirmedEvents(id)).isEqualTo(1),
+                () -> assertThat(reconciliationTasks(id, "INVALID_HOLD")).isZero(),
+                () -> assertThat(owner(401)).as("the hold of another user is not removed").isEqualTo("102"));
+    }
+
+    @Test
+    void bookingThatExpiresWhileWaitingForTheSeatLockIsRejected() throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID id = bookings.createBooking(101L, request()).getBookingId();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (var connection = jdbc.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            connection.createStatement().execute("select id from concert.seats where id=401 for update");
+            jdbc.update("update ticketing.bookings set expires_at=now()+interval '2 seconds' where id=?", id);
+            var confirmation = executor.submit(() -> finalizations.confirmBooking(confirm(id)));
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(2)).until(() -> jdbc.queryForObject(
+                    "select count(*) from pg_stat_activity where wait_event_type='Lock'", Long.class) > 0);
+            assertThat(jdbc.queryForObject("select expires_at>now() from ticketing.bookings where id=?", Boolean.class, id))
+                    .as("still valid when the confirmation starts to wait").isTrue();
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> jdbc.queryForObject(
+                    "select expires_at<now() from ticketing.bookings where id=?", Boolean.class, id));
+            connection.rollback();
+            assertThat(confirmation.get(15, TimeUnit.SECONDS).outcome()).isEqualTo("INVALID_HOLD");
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(bookingStatus(id)).isEqualTo("CANCELED");
+        assertThat(seatStatus(401)).isNotEqualTo("RESERVED");
+    }
+
+    @Test
+    void bookingStaysConfirmableAfterItsHoldIsReleased() throws Exception {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        UUID id = bookings.createBooking(101L, request()).getBookingId();
+        // Selecting the same seat again releases the hold. The booking is only ended by cancel or expiry.
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        assertThat(owner(401)).isNull();
+        assertThat(finalizations.confirmBooking(confirm(id)).outcome()).isEqualTo("CONFIRMED");
+        assertThat(bookingStatus(id)).isEqualTo("CONFIRMED");
     }
 
     @Test
