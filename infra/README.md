@@ -57,7 +57,8 @@ test -e .env || cp .env.example .env
 
 | 키 | 설정 방법 / 사용처 |
 | --- | --- |
-| `DB_USER`, `DB_PASSWORD` | 새 로컬 DB에 사용할 계정과 비밀번호. 모든 서비스에 공통 주입 |
+| `DB_USER`, `DB_PASSWORD` | 새 로컬 DB에 사용할 계정과 비밀번호. 모든 서비스와 kafka-connect에 공통 주입 |
+| `CDC_DB_HOST`, `CDC_DB_PORT`, `CDC_DB_NAME` | 커넥터가 접속할 DB 주소. kafka-connect 컨테이너 기준이며 Compose에서는 `postgres`, `5432`, `concert` |
 | `JWT_SECRET` | UTF-8 기준 최소 32바이트. 인증·공연·대기열·티켓팅·결제에 같은 값 사용 |
 | `USER_AUTH_INTERNAL_API_TOKEN` | 인증 서비스와 이를 호출하는 대기열·티켓팅 간 공통 토큰 |
 | `CONCERT_INTERNAL_API_TOKEN` | 공연 서비스와 이를 호출하는 대기열·티켓팅 간 공통 토큰 |
@@ -159,9 +160,10 @@ Compose의 `service_started`는 API 준비 완료를 뜻하지 않으므로 로�
 
 **CDC 등록 전 두 가지를 반드시 맞춥니다.**
 
-1. `infra/debezium/*-outbox-connector.json`의 `database.user`/`database.password`는 현재 고정값입니다.
-   실제 `.env`의 DB 계정과 일치시키세요. 등록 스크립트는 `.env` 값을 자동 치환하지 않습니다.
-   실제 인증정보로 수정한 JSON을 커밋하지 마세요.
+1. `.env`에 `DB_USER`, `DB_PASSWORD`, `CDC_DB_*`가 있어야 합니다. 등록 스크립트는 DB 주소만 커넥터 설정에 넣고,
+   계정과 비밀번호는 `${env:CDC_DB_USER}`, `${env:CDC_DB_PASSWORD}` 참조로 등록합니다.
+   실제 값은 kafka-connect 컨테이너의 환경 변수에서 읽으므로, `.env`의 DB 계정을 바꾸면
+   `docker compose up -d kafka-connect`로 컨테이너를 다시 만들어야 합니다.
 2. 두 커넥터의 `publication.autocreate.mode=disabled`이므로 아래 publication이 있어야 합니다.
    `init.sql`이 두 publication을 생성합니다. 기존 별도 초기화 환경에서는 테이블 생성 성공을 확인한 뒤, 각 publication이 없을 때만 생성합니다.
 
@@ -188,6 +190,17 @@ curl -fsS http://localhost:8083/connectors/ticketing-outbox-connector/status
 **각 응답의 connector와 모든 tasks의 state가 `RUNNING`이어야 통과**입니다.
 커넥터 이름이 목록에 있는 것만으로는 성공이 아닙니다.
 결제→티켓팅 이벤트가 전달되어야 하므로 CDC 확인을 생략하고 예매 완료를 판정하지 마세요.
+
+#### 커넥터 설정을 바꿀 때
+
+- **`topic.prefix`는 커넥터마다 달라야 합니다.** 같으면 JMX 메트릭 이름이 충돌해 한 커넥터의 시작이 약 110초 늦어집니다.
+- Debezium은 읽은 위치(오프셋)를 `topic.prefix` 기준으로 저장합니다. REST API로 prefix만 바꾸면 초기 스냅샷이 다시 실행되어
+  outbox에 남은 행이 모두 재발행됩니다. 등록 스크립트는 prefix가 바뀐 것을 확인하면 커넥터를 멈추고
+  오프셋을 새 prefix로 옮긴 뒤 다시 시작하므로, 변경은 스크립트로 적용합니다. 중간에 실패하면 스크립트를 다시 실행합니다.
+- 기존 환경에 비밀번호 참조를 처음 적용할 때는 `docker compose up -d kafka-connect`를 먼저 실행합니다.
+  실행하지 않으면 스크립트가 설정 검증 단계에서 멈추고 기존 커넥터는 그대로 동작합니다.
+- 이전에 평문으로 등록한 비밀번호는 Connect 설정 토픽(`_debezium_configs`)에 압축(compaction) 전까지 남습니다.
+  참조로 바꾼 뒤 DB 비밀번호를 교체해야 노출된 값이 무효가 됩니다.
 
 ### 7. 프론트 및 장애 기능 실행
 
@@ -260,7 +273,7 @@ docker compose down
 | --- | --- |
 | `init.sql` 마운트 실패 | 해당 경로가 디렉터리가 아닌 실제 SQL 파일인지 |
 | `schema/relation does not exist` | 초기화 SQL, 스키마·테이블 생성, 기존 볼륨의 초기화 여부 |
-| `password authentication failed` / `role does not exist` | 기존 DB 계정과 `.env`, 커넥터 고정 계정 일치 여부 |
+| `password authentication failed` / `role does not exist` | 기존 DB 계정과 `.env` 일치 여부, `.env` 변경 후 kafka-connect 재생성 여부 |
 | `WeakKeyException` | JWT 시크릿 길이가 UTF-8 기준 32바이트 이상인지 |
 | 내부 요청 401/403 | 호출·수신 서비스 내부 API 토큰 일치 여부 |
 | 공연 목록이 비어 있음 | 테스트 데이터, 공개 조건, Redis 공연 캐시 TTL(기본 5분) |

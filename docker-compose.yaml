@@ -228,7 +228,8 @@ services:
       kafka:
         condition: service_started
     ports:
-      - "8083:8083"
+      # 인증이 없는 REST API다. 커넥터 설정을 바꿀 수 있는 사용자는 참조된 비밀번호도 알아낼 수 있으므로 호스트 안에서만 연다.
+      - "127.0.0.1:8083:8083"
     environment:
       BOOTSTRAP_SERVERS: kafka:9092
       GROUP_ID: debezium-connect-group
@@ -240,6 +241,12 @@ services:
       STATUS_STORAGE_REPLICATION_FACTOR: 1
       KEY_CONVERTER_SCHEMAS_ENABLE: "false"
       VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      # 커넥터 설정에는 ${env:...} 참조만 저장하고, 실제 값은 Connect가 실행 시점에 이 환경 변수에서 읽는다.
+      CDC_DB_USER: ${DB_USER}
+      CDC_DB_PASSWORD: ${DB_PASSWORD}
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      CONNECT_CONFIG_PROVIDERS_ENV_PARAM_ALLOWLIST_PATTERN: CDC_DB_(USER|PASSWORD)
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors || exit 1"]
       interval: 15s
