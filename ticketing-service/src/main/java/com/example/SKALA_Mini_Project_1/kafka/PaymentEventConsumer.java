@@ -24,12 +24,14 @@ import java.time.ZoneOffset;
 @Slf4j
 public class PaymentEventConsumer {
 
+    static final String TOPIC = "payment.events.v1";
+
     private final TicketingInboxEventService ticketingInboxEventService;
     private final TicketingFinalizationService ticketingFinalizationService;
     private final ObjectMapper objectMapper;
 
     @KafkaListener(
-            topics = "payment.events.v1",
+            topics = TOPIC,
             groupId = "ticketing-service",
             containerFactory = "kafkaListenerContainerFactory"
     )
@@ -39,13 +41,11 @@ public class PaymentEventConsumer {
         try {
             event = objectMapper.readValue(message, PaymentEventMessage.class);
         } catch (Exception e) {
-            log.error("Failed to deserialize payment event message. raw={}", message, e);
-            return;
+            throw new InvalidPaymentEventException("Failed to deserialize payment event message", e);
         }
 
         if (event.eventId() == null) {
-            log.warn("Received payment event without eventId, skipping");
-            return;
+            throw new InvalidPaymentEventException("Payment event has no eventId");
         }
 
         boolean isNew = ticketingInboxEventService.tryRecordKafkaEvent(
