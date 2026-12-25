@@ -188,6 +188,10 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
     )
     int reserveSeatsByBookingId(@Param("bookingId") UUID bookingId);
 
+    /**
+     * Puts the seats of a closed booking back on sale, except seats that another CONFIRMED booking owns
+     * (the hold of the closed booking may have expired and the seat may have been sold since).
+     */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(
             value = """
@@ -200,6 +204,14 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
                         WHERE bi.booking_id = :bookingId
                     )
                       AND s.status <> 'AVAILABLE'
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM ticketing.booking_items other_item
+                          JOIN ticketing.bookings other ON other.id = other_item.booking_id
+                          WHERE other_item.seat_id = s.id
+                            AND other.id <> :bookingId
+                            AND other.status = 'CONFIRMED'
+                      )
                     """,
             nativeQuery = true
     )
