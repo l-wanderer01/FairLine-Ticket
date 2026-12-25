@@ -47,13 +47,23 @@ public class RedisLockRepository {
             redis.call('SADD', KEYS[2], ARGV[4])
             return 1
             """;
+    // The hold set entry is removed in both cases: a seat the user does not own must not be counted either.
     private static final String UNLOCK_IF_OWNER_AND_REMOVE_HOLD_SCRIPT = """
+            local released = 0
             if redis.call('GET', KEYS[1]) == ARGV[1] then
                 redis.call('DEL', KEYS[1])
-                redis.call('SREM', KEYS[2], ARGV[2])
-                return 1
+                released = 1
             end
-            return 0
+            redis.call('SREM', KEYS[2], ARGV[2])
+            return released
+            """;
+    // The owner check and SREM must be one script: with separate commands, the same user can hold the
+    // expired seat again in between, and SREM would then drop a valid hold from the limit count.
+    private static final String REMOVE_HOLD_IF_NOT_OWNER_SCRIPT = """
+            if redis.call('GET', KEYS[1]) == ARGV[1] then
+                return 0
+            end
+            return redis.call('SREM', KEYS[2], ARGV[2])
             """;
     private static final String DECR_ACTIVE_FLOOR_ZERO_SCRIPT = """
             local current = tonumber(redis.call('GET', KEYS[1]) or '0')
@@ -252,17 +262,11 @@ public class RedisLockRepository {
                     continue;
                 }
                 String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
-                String owner = redisTemplate.opsForValue().get(key);
-                if (userId.equals(owner) && unlockKeyIfOwnerAndRemoveHold(key, holdSetKey, userId, seatId)) {
+                if (unlockKeyIfOwnerAndRemoveHold(key, holdSetKey, userId, seatId)) {
                     released++;
-                    continue;
                 }
-                redisTemplate.opsForSet().remove(holdSetKey, seatIdRaw);
             }
-            if (Boolean.FALSE.equals(redisTemplate.hasKey(holdSetKey))
-                    || Long.valueOf(0L).equals(redisTemplate.opsForSet().size(holdSetKey))) {
-                redisTemplate.delete(holdSetKey);
-            }
+            // Redis deletes a set when its last member is removed, so no separate DEL is needed.
             return released;
         }
 
@@ -292,12 +296,18 @@ public class RedisLockRepository {
         return result == null ? 0L : result;
     }
 
+    /** Removes the seat from the user's hold set unless the user owns the seat at that moment. */
     public void removeSeatFromUserHolds(Long concertId, Long scheduleId, Long seatId, String userId) {
+        String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
         String holdSetKey = RedisKeyGenerator.seatUserHoldsKey(concertId, scheduleId, userId);
-        redisTemplate.opsForSet().remove(holdSetKey, String.valueOf(seatId));
-        if (Long.valueOf(0L).equals(redisTemplate.opsForSet().size(holdSetKey))) {
-            redisTemplate.delete(holdSetKey);
-        }
+        removeHoldIfNotOwner(key, holdSetKey, userId, String.valueOf(seatId));
+    }
+
+    private void removeHoldIfNotOwner(String key, String holdSetKey, String userId, String seatIdRaw) {
+        DefaultRedisScript<Long> script = new DefaultRedisScript<>();
+        script.setScriptText(REMOVE_HOLD_IF_NOT_OWNER_SCRIPT);
+        script.setResultType(Long.class);
+        redisTemplate.execute(script, List.of(key, holdSetKey), userId, seatIdRaw);
     }
 
     private void pruneStaleSeatReferences(Long concertId, Long scheduleId, String userId, String holdSetKey) {
@@ -307,13 +317,7 @@ public class RedisLockRepository {
         }
         for (String seatIdRaw : seatIds) {
             String key = seatLockKeyPrefix(concertId, scheduleId) + seatIdRaw;
-            String owner = redisTemplate.opsForValue().get(key);
-            if (!userId.equals(owner)) {
-                redisTemplate.opsForSet().remove(holdSetKey, seatIdRaw);
-            }
-        }
-        if (Long.valueOf(0L).equals(redisTemplate.opsForSet().size(holdSetKey))) {
-            redisTemplate.delete(holdSetKey);
+            removeHoldIfNotOwner(key, holdSetKey, userId, seatIdRaw);
         }
     }
 
