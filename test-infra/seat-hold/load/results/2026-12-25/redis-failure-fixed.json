@@ -1,0 +1,274 @@
+[
+  {
+    "persistence": "none",
+    "stop": "stop",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 463,
+    "service_ready_ms": 2027,
+    "ttl_ms_before_after": [
+      298339,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "none",
+    "stop": "kill",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 74,
+    "redis_unavailable_ms": 24473,
+    "service_ready_ms": 27608,
+    "ttl_ms_before_after": [
+      298847,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 ALREADY_CONFIRMED": 1,
+      "200 CONFIRMED": 24
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0,
+    "during_outage": {
+      "hold": {
+        "responses": {
+          "401 401": 3
+        },
+        "mean_ms": 4770,
+        "max_ms": 4797
+      },
+      "confirm": {
+        "responses": {
+          "200 CONFIRMED": 1
+        },
+        "mean_ms": 4798,
+        "max_ms": 4798
+      },
+      "booking": {
+        "responses": {
+          "401 401": 1
+        },
+        "mean_ms": 4794,
+        "max_ms": 4794
+      },
+      "booking_status_after_failed_confirm": {
+        "CONFIRMED (seat RESERVED)": "1"
+      }
+    }
+  },
+  {
+    "persistence": "rdb-default",
+    "stop": "stop",
+    "holds_before": 100,
+    "holds_after": 100,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 417,
+    "service_ready_ms": 3551,
+    "ttl_ms_before_after": [
+      299153,
+      295446
+    ],
+    "other_user_holds_booked_seat": {
+      "409 conflict": 25
+    },
+    "other_user_then_books": {
+      "409 409": 1
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 released": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "201 HOLDING": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "rdb-default",
+    "stop": "kill",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 411,
+    "service_ready_ms": 3544,
+    "ttl_ms_before_after": [
+      299092,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "aof-everysec",
+    "stop": "stop",
+    "holds_before": 100,
+    "holds_after": 100,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 496,
+    "service_ready_ms": 504,
+    "ttl_ms_before_after": [
+      299241,
+      298577
+    ],
+    "other_user_holds_booked_seat": {
+      "409 conflict": 25
+    },
+    "other_user_then_books": {
+      "409 409": 1
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 released": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "201 HOLDING": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "aof-everysec",
+    "stop": "kill",
+    "holds_before": 100,
+    "holds_after": 100,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 408,
+    "service_ready_ms": 1977,
+    "ttl_ms_before_after": [
+      299105,
+      296978
+    ],
+    "other_user_holds_booked_seat": {
+      "409 conflict": 25
+    },
+    "other_user_then_books": {
+      "409 409": 1
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 released": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "201 HOLDING": 25
+    },
+    "seats_with_two_active_bookings": 0
+  },
+  {
+    "persistence": "aof-everysec",
+    "stop": "recreate",
+    "holds_before": 100,
+    "holds_after": 0,
+    "active_bookings_in_database": 75,
+    "redis_unavailable_ms": 458,
+    "service_ready_ms": 2014,
+    "ttl_ms_before_after": [
+      299137,
+      -2
+    ],
+    "other_user_holds_booked_seat": {
+      "200 held": 25
+    },
+    "other_user_then_books": {
+      "409 409": 25
+    },
+    "payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "payment_confirmed_state": {
+      "CONFIRMED (seat RESERVED)": "25"
+    },
+    "owner_holds_again": {
+      "200 held": 25
+    },
+    "then_payment_confirmed": {
+      "200 CONFIRMED": 25
+    },
+    "owner_books_held_seat": {
+      "409 409": 25
+    },
+    "seats_with_two_active_bookings": 0
+  }
+]

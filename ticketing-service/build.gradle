@@ -74,7 +74,7 @@ tasks.register('seatRowLockBenchmark', Test) {
 tasks.register('seatLoadClasspath') {
     description = 'Prints the classpath of SeatLoadServer for test-infra/seat-hold/load.'
     group = 'verification'
-    dependsOn 'testClasses'
     def path = sourceSets.test.runtimeClasspath
+    dependsOn path
     doLast { println path.asPath }
 }
