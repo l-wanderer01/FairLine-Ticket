@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 public class TicketingEventConsumer {
 
-    private static final String TOPIC = "ticketing.events.v1";
+    static final String TOPIC = "ticketing.events.v1";
 
     private final ObjectMapper objectMapper;
     private final DetectorInboxService inboxService;
@@ -30,13 +30,11 @@ public class TicketingEventConsumer {
         try {
             event = objectMapper.readValue(message, TicketingEventMessage.class);
         } catch (Exception e) {
-            log.error("[detector] Failed to deserialize ticketing event. raw={}", message, e);
-            return;
+            throw new InvalidEventException("Failed to deserialize ticketing event", e);
         }
 
         if (event.eventId() == null) {
-            log.warn("[detector] Ticketing event missing eventId, skipping");
-            return;
+            throw new InvalidEventException("Ticketing event has no eventId");
         }
 
         boolean isNew = inboxService.tryRecord(

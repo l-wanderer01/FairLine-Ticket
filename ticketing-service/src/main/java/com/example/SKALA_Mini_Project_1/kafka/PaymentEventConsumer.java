@@ -29,7 +29,7 @@ public class PaymentEventConsumer {
     private final ObjectMapper objectMapper;
 
     @KafkaListener(
-            topics = "payment.events.v1",
+            topics = KafkaErrorHandlingConfig.PAYMENT_EVENTS_TOPIC,
             groupId = "ticketing-service",
             containerFactory = "kafkaListenerContainerFactory"
     )
@@ -39,13 +39,11 @@ public class PaymentEventConsumer {
         try {
             event = objectMapper.readValue(message, PaymentEventMessage.class);
         } catch (Exception e) {
-            log.error("Failed to deserialize payment event message. raw={}", message, e);
-            return;
+            throw new InvalidPaymentEventException("Failed to deserialize payment event message", e);
         }
 
         if (event.eventId() == null) {
-            log.warn("Received payment event without eventId, skipping");
-            return;
+            throw new InvalidPaymentEventException("Payment event has no eventId");
         }
 
         boolean isNew = ticketingInboxEventService.tryRecordKafkaEvent(
