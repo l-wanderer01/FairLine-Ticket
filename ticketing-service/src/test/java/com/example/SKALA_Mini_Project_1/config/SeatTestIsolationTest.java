@@ -10,6 +10,7 @@ import com.example.SKALA_Mini_Project_1.modules.finalization.service.TicketingFi
 import com.example.SKALA_Mini_Project_1.modules.fanscore.*;
 import com.example.SKALA_Mini_Project_1.modules.reconciliation.repository.ReconciliationTaskRepository;
 import com.example.SKALA_Mini_Project_1.modules.reconciliation.service.*;
+import com.example.SKALA_Mini_Project_1.modules.seatcleanup.service.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,8 @@ class SeatTestIsolationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(PaymentEventConsumer.class, FanScoreSyncInitializer.class,
                     FanScoreSyncScheduler.class, ReconciliationMonitorScheduler.class,
-                    ReconciliationReplayScheduler.class)
+                    ReconciliationReplayScheduler.class, SeatCleanupScheduler.class)
+            .withBean(SeatCleanupService.class, () -> mock(SeatCleanupService.class))
             .withBean(FanScoreService.class, () -> mock(FanScoreService.class))
             .withBean(ReconciliationTaskRepository.class, () -> mock(ReconciliationTaskRepository.class))
             .withBean(ReconciliationTaskService.class, () -> mock(ReconciliationTaskService.class))
@@ -42,7 +44,8 @@ class SeatTestIsolationTest {
                     .hasSingleBean(FanScoreSyncInitializer.class)
                     .hasSingleBean(FanScoreSyncScheduler.class)
                     .hasSingleBean(ReconciliationMonitorScheduler.class)
-                    .hasSingleBean(ReconciliationReplayScheduler.class);
+                    .hasSingleBean(ReconciliationReplayScheduler.class)
+                    .hasSingleBean(SeatCleanupScheduler.class);
         });
     }
 
@@ -63,6 +66,7 @@ class SeatTestIsolationTest {
                             .doesNotHaveBean(FanScoreSyncScheduler.class)
                             .doesNotHaveBean(ReconciliationMonitorScheduler.class)
                             .doesNotHaveBean(ReconciliationReplayScheduler.class)
+                            .doesNotHaveBean(SeatCleanupScheduler.class)
                             .doesNotHaveBean(TicketingKafkaConfig.class)
                             .doesNotHaveBean(KafkaTopicConfig.class);
                 });

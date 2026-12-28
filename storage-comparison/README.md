@@ -12,7 +12,9 @@
 - RDB 입장: 회차 행을 `SELECT ... FOR UPDATE`로 잠그고, 정원 검사·대기열 삭제·인원 증가·180초 토큰 발급을 한 트랜잭션으로 처리합니다.
 - RDB 토큰 소비: 만료 조건을 포함한 `DELETE ... RETURNING`으로 한 번만 소비합니다.
 
-RDB 구현은 `READ COMMITTED`와 회차별 행 잠금을 사용합니다. 같은 회차의 쓰기는 DB에서 직렬화되므로 여러 애플리케이션 인스턴스에서도 제한을 보호하지만, 같은 회차의 서로 다른 좌석도 경합합니다. 정확성을 우선한 비교 기준 구현이며, 좌석별·사용자별 잠금으로 세분화하면 다른 결과가 나올 수 있습니다.
+추가 비교 구현으로 사용자 단위 잠금(`JdbcUserLockReservationStore`), 낙관적 락(`JdbcOptimisticReservationStore`), `SERIALIZABLE`(`JdbcSerializableReservationStore`)이 있습니다. 좌석 선점만 다르고 대기열은 아래 기준 구현을 그대로 씁니다. 응답 시간 비교는 [HOLD-LATENCY.md](HOLD-LATENCY.md)에 있습니다.
+
+기준 RDB 구현은 `READ COMMITTED`와 회차별 행 잠금을 사용합니다. 같은 회차의 쓰기는 DB에서 직렬화되므로 여러 애플리케이션 인스턴스에서도 제한을 보호하지만, 같은 회차의 서로 다른 좌석도 경합합니다. 정확성을 우선한 비교 기준 구현이며, 좌석별·사용자별 잠금으로 세분화하면 다른 결과가 나올 수 있습니다.
 
 ## 실행
 
@@ -26,8 +28,9 @@ bash gradlew :storage-comparison:storageComparison
 이 작업은 실제 Redis와 PostgreSQL을 사용하며, 연결 실패 시 테스트도 실패합니다. 일반 `test` 작업에서는 비교 테스트를 제외해 Docker를 요구하지 않습니다.
 
 - PostgreSQL: `localhost:15432`, DB/사용자/비밀번호 `comparison`
-- Redis: `localhost:16379`
-- 두 포트 모두 루프백에만 바인딩됩니다. 데이터는 비교용 컨테이너에 저장됩니다.
+- Redis: `localhost:16379`. 응답 시간 비교용으로 영속성 설정이 다른 Redis가 `16380`(RDB), `16381`(AOF everysec), `16382`(AOF always)에서 함께 실행됩니다.
+- 위 포트를 쓰는 다른 컨테이너가 있으면 먼저 종료합니다.
+- 모든 포트는 루프백에만 바인딩됩니다. 데이터는 비교용 컨테이너에 저장됩니다.
 - 사용자 지정 연결: `COMPARISON_DB_URL`, `COMPARISON_DB_USER`, `COMPARISON_DB_PASSWORD`, `COMPARISON_REDIS_PORT`
 - 지정한 DB에는 `comparison_*` 테이블과 테스트 데이터가 생성됩니다. 비교 전용 DB를 사용하세요.
 
@@ -44,7 +47,7 @@ docker compose -p fairline-comparison -f storage-comparison/compose.yaml down --
 
 ## 검증 범위
 
-두 저장소 각각에 아래 9개 시나리오를 실행합니다. 동시 요청은 16개 스레드와 시작 장벽을 사용하며, 반환 결과뿐 아니라 남은 소유권·인원·대기열 상태도 검사합니다.
+각 구현에 아래 9개 시나리오를 실행합니다. 동시 요청은 16개 스레드와 시작 장벽을 사용하며, 반환 결과뿐 아니라 남은 소유권·인원·대기열 상태도 검사합니다.
 
 1. 동일 좌석 100건 요청에서 한 사용자만 선점.
 2. 동일 사용자의 서로 다른 좌석 100건 요청에서 정확히 4건 선점, 전체 해제의 반복 안전성.

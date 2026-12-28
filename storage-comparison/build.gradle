@@ -27,6 +27,9 @@ tasks.register('holdLatency', Test) {
     classpath = sourceSets.test.runtimeClasspath
     include '**/HoldLatencyBenchmarkTest.class'
     environment 'COMPARISON_REDIS_PORT', System.getenv('COMPARISON_REDIS_PORT') ?: '16379'
+    environment 'COMPARISON_REDIS_RDB_PORT', System.getenv('COMPARISON_REDIS_RDB_PORT') ?: '16380'
+    environment 'COMPARISON_REDIS_AOF_EVERYSEC_PORT', System.getenv('COMPARISON_REDIS_AOF_EVERYSEC_PORT') ?: '16381'
+    environment 'COMPARISON_REDIS_AOF_ALWAYS_PORT', System.getenv('COMPARISON_REDIS_AOF_ALWAYS_PORT') ?: '16382'
     environment 'COMPARISON_DB_URL', System.getenv('COMPARISON_DB_URL') ?: 'jdbc:postgresql://localhost:15432/comparison'
     environment 'COMPARISON_DB_USER', System.getenv('COMPARISON_DB_USER') ?: 'comparison'
     environment 'COMPARISON_DB_PASSWORD', System.getenv('COMPARISON_DB_PASSWORD') ?: 'comparison'

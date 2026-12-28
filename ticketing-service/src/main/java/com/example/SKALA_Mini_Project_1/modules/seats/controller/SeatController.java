@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.example.SKALA_Mini_Project_1.global.redis.RedisKeyGenerator;
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.BatchSeatHoldRequest;
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatActionResponse;
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatBatchHoldResponse;
@@ -29,11 +28,9 @@ import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatLeaveScreenRespons
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatSelectRequest;
 import com.example.SKALA_Mini_Project_1.modules.seats.service.QueueEntryTokenService;
 import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatReservationService;
+import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatSessionService;
 
 
-import org.springframework.data.redis.core.RedisTemplate;
-
-import java.time.Duration;
 import java.util.Map;
 
 @RestController
@@ -43,22 +40,23 @@ import java.util.Map;
 public class SeatController {
 
     private final SeatReservationService seatReservationService;
-    private final RedisTemplate<String, String> redisTemplate;
     private final QueueEntryTokenService queueEntryTokenService;
+    private final SeatSessionService seatSessionService;
 
     
 
     @PostMapping("/hold")
     @Operation(
-            summary = "좌석 선점 또는 해제",
-            description = "JWT 인증 사용자 기준으로 좌석을 선점합니다. 이미 같은 사용자가 선점한 좌석을 다시 요청하면 선점이 해제됩니다."
+            summary = "좌석 선점",
+            description = "JWT 인증 사용자 기준으로 좌석을 선점합니다. 이미 같은 사용자가 선점한 좌석을 다시 요청하면 기존 선점을 유지하고 성공을 반환하며 만료 시각은 연장하지 않습니다. 해제는 DELETE /api/seats/hold를 사용합니다."
     )
     @ApiResponses(value = {
-            @ApiResponse(responseCode = "200", description = "선점 성공 또는 선점 해제 성공"),
+            @ApiResponse(responseCode = "200", description = "선점 성공 또는 이미 본인이 선점함"),
             @ApiResponse(responseCode = "400", description = "요청 좌석 정보 불일치 또는 4매 초과"),
             @ApiResponse(responseCode = "401", description = "인증 필요"),
             @ApiResponse(responseCode = "404", description = "좌석 ID 없음"),
-            @ApiResponse(responseCode = "409", description = "다른 사용자가 이미 선점했거나 판매 완료된 좌석")
+            @ApiResponse(responseCode = "409", description = "다른 사용자가 이미 선점했거나 판매 완료된 좌석"),
+            @ApiResponse(responseCode = "503", description = "Redis 장애로 결과를 확인할 수 없음. 같은 요청을 다시 보낼 수 있음")
     })
     public ResponseEntity<SeatActionResponse> reserveSeat(@RequestBody @Valid SeatSelectRequest requestDto) {
         try {
@@ -78,8 +76,8 @@ public class SeatController {
                     userId
             );
 
-            if (result == SeatReservationService.SeatHoldResult.RELEASED) {
-                return ResponseEntity.ok(SeatActionResponse.success("선점한 좌석이 해제되었습니다.", "released"));
+            if (result == SeatReservationService.SeatHoldResult.ALREADY_HELD) {
+                return ResponseEntity.ok(SeatActionResponse.success("이미 선점한 좌석입니다.", "held"));
             }
 
             return ResponseEntity.ok(SeatActionResponse.success("좌석이 성공적으로 선점되었습니다.", "held"));
@@ -98,7 +96,7 @@ public class SeatController {
     @PostMapping("/holds")
     @Operation(
             summary = "좌석 일괄 선점",
-            description = "JWT 인증 사용자 기준으로 최대 4개의 좌석을 원자적으로 선점합니다. 일부 실패 시 전체 선점이 취소되고 실패 좌석 목록을 반환합니다."
+            description = "JWT 인증 사용자 기준으로 최대 4개의 좌석을 원자적으로 선점합니다. 한 좌석이라도 선점할 수 없으면 새로 선점하는 좌석 없이 실패 좌석 목록을 반환합니다. 이미 본인이 선점한 좌석은 성공으로 처리하므로 같은 요청을 다시 보낼 수 있습니다."
     )
     @io.swagger.v3.oas.annotations.parameters.RequestBody(
             required = true,
@@ -118,7 +116,8 @@ public class SeatController {
             @ApiResponse(responseCode = "200", description = "일괄 선점 성공"),
             @ApiResponse(responseCode = "400", description = "요청 형식 오류 또는 4매 초과"),
             @ApiResponse(responseCode = "401", description = "인증 필요"),
-            @ApiResponse(responseCode = "409", description = "일부 좌석 선점 실패")
+            @ApiResponse(responseCode = "409", description = "일부 좌석 선점 실패"),
+            @ApiResponse(responseCode = "503", description = "Redis 장애로 결과를 확인할 수 없음. 같은 요청을 다시 보낼 수 있음")
     })
     public ResponseEntity<SeatBatchHoldResponse> holdSeatsBatch(@RequestBody @Valid BatchSeatHoldRequest request) {
         Long userId = (Long) SecurityContextHolder.getContext()
@@ -153,7 +152,8 @@ public class SeatController {
             @ApiResponse(responseCode = "400", description = "요청 형식 오류"),
             @ApiResponse(responseCode = "401", description = "인증 필요"),
             @ApiResponse(responseCode = "404", description = "좌석 ID 없음"),
-            @ApiResponse(responseCode = "409", description = "다른 사용자가 선점한 좌석")
+            @ApiResponse(responseCode = "409", description = "다른 사용자가 선점한 좌석"),
+            @ApiResponse(responseCode = "503", description = "Redis 장애로 결과를 확인할 수 없음. 같은 요청을 다시 보낼 수 있음")
     })
     public ResponseEntity<SeatActionResponse> releaseSeat(@RequestBody @Valid SeatSelectRequest requestDto) {
         Long userId = (Long) SecurityContextHolder.getContext()
@@ -254,20 +254,7 @@ public class SeatController {
         }
 
         Long userId = Long.parseLong(parts[0]);
-        redisTemplate.opsForValue().set(
-                RedisKeyGenerator.seatAccessKey(userId, concertId, scheduleId),
-                "1",
-                Duration.ofMinutes(5)
-        );
-        redisTemplate.opsForValue().set(
-                RedisKeyGenerator.seatAccessByScheduleKey(userId, scheduleId),
-                String.valueOf(concertId),
-                Duration.ofMinutes(5)
-        );
-        redisTemplate.opsForSet().add(
-                RedisKeyGenerator.seatAccessIndexKey(concertId, scheduleId),
-                String.valueOf(userId)
-        );
+        seatSessionService.open(userId, concertId, scheduleId);
 
         return ResponseEntity.ok(SeatEnterResponse.success("좌석 선택 화면 입장 성공"));
         }

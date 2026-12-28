@@ -12,7 +12,7 @@ export interface SeatMapItem {
 }
 
 export interface SeatHoldResponse {
-  action?: 'held' | 'released';
+  action?: 'held' | 'released' | 'already_released';
   status?: string;
   message?: string;
 }
@@ -99,6 +99,16 @@ export const holdSeat = async (scheduleId: number, section: string, rowNumber: n
 
   return apiRequest<SeatHoldResponse>(`/api/seats/hold`, {
     method: 'POST',
+    body: JSON.stringify({ scheduleId, section, rowNumber, seatNumber }),
+    ...(token ? { token } : {})
+  });
+};
+
+export const releaseSeat = async (scheduleId: number, section: string, rowNumber: number, seatNumber: number) => {
+  const token = getToken();
+
+  return apiRequest<SeatHoldResponse>(`/api/seats/hold`, {
+    method: 'DELETE',
     body: JSON.stringify({ scheduleId, section, rowNumber, seatNumber }),
     ...(token ? { token } : {})
   });

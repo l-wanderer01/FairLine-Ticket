@@ -47,4 +47,8 @@ public class Booking {
 
     @Column(name = "fan_score_applied_at")
     private OffsetDateTime fanScoreAppliedAt;
+
+    /** Seat screen session the booking was made in. Null if it had expired, or for bookings made before #27. */
+    @Column(name = "seat_session_id", length = 36)
+    private String seatSessionId;
 }

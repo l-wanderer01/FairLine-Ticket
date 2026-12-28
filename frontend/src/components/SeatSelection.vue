@@ -9,6 +9,7 @@ import {
   holdSeat,
   holdSeatsBatch,
   leaveSeatScreen,
+  releaseSeat,
   type SeatMapItem,
   type SeatSectionSummaryItem
 } from '../services/seat';
@@ -422,6 +423,13 @@ const toggleSeat = async (row: number, col: number) => {
   }
 
   const seatId = buildSeatKey(selectedSection.value.id, row, col);
+  const selectedSeat = selectedSeats.value.find((seat) => seat.id === seatId);
+
+  if (selectedSeat) {
+    await removeSeat(selectedSeat);
+    return;
+  }
+
   const isOccupied = isSeatBlocked(seatStatusMap.value[seatId]);
 
   if (isOccupied) {
@@ -432,9 +440,7 @@ const toggleSeat = async (row: number, col: number) => {
     return;
   }
 
-  const exists = selectedSeats.value.some((seat) => seat.id === seatId);
-
-  if (!exists && selectedSeats.value.length >= 4) {
+  if (selectedSeats.value.length >= 4) {
     alert('최대 4매까지만 선택 가능합니다.');
     return;
   }
@@ -447,25 +453,15 @@ const toggleSeat = async (row: number, col: number) => {
       return;
     }
 
-    const response = await holdSeat(scheduleId.value, selectedSection.value.id, row, col);
-    const action = response?.action;
-
-    if (action === 'released') {
-      removeSelectedSeatById(seatId);
-      return;
-    }
-
-    if (action === 'held') {
-      addSelectedSeat({
-        id: seatId,
-        section: selectedSection.value.id,
-        row,
-        col,
-        price: selectedSection.value.price,
-        grade: selectedSection.value.grade
-      });
-      return;
-    }
+    await holdSeat(scheduleId.value, selectedSection.value.id, row, col);
+    addSelectedSeat({
+      id: seatId,
+      section: selectedSection.value.id,
+      row,
+      col,
+      price: selectedSection.value.price,
+      grade: selectedSection.value.grade
+    });
   } catch (error) {
     if (error instanceof ApiError && error.status === 409) {
       showConflictModal.value = true;
@@ -479,19 +475,6 @@ const toggleSeat = async (row: number, col: number) => {
     return;
   } finally {
     setHolding(seatId, false);
-  }
-
-  if (exists) {
-    removeSelectedSeatById(seatId);
-  } else {
-    addSelectedSeat({
-      id: seatId,
-      section: selectedSection.value.id,
-      row,
-      col,
-      price: selectedSection.value.price,
-      grade: selectedSection.value.grade
-    });
   }
 };
 
@@ -507,11 +490,17 @@ const removeSeat = async (seat: Seat) => {
 
   setHolding(seat.id, true);
   try {
-    await holdSeat(scheduleId.value, seat.section, seat.row, seat.col);
+    await releaseSeat(scheduleId.value, seat.section, seat.row, seat.col);
+    removeSelectedSeatById(seat.id);
   } catch (error) {
+    // 선점이 만료된 뒤 다른 사용자가 선점한 좌석이므로 해제할 본인 선점이 없다.
+    if (error instanceof ApiError && error.status === 409) {
+      removeSelectedSeatById(seat.id);
+      return;
+    }
+
     alert(error instanceof Error ? error.message : '좌석 해제 요청 중 오류가 발생했습니다.');
   } finally {
-    removeSelectedSeatById(seat.id);
     setHolding(seat.id, false);
   }
 };

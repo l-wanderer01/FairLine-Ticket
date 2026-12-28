@@ -15,6 +15,7 @@ import com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingItemR
 import com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingRepository;
 import com.example.SKALA_Mini_Project_1.modules.seats.repository.SeatBookingView;
 import com.example.SKALA_Mini_Project_1.modules.seats.repository.SeatRepository;
+import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatSessionService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
@@ -38,6 +39,7 @@ public class BookingService {
     private final BookingRepository bookingRepository;
     private final BookingItemRepository bookingItemRepository;
     private final UserAuthClient userAuthClient;
+    private final SeatSessionService seatSessionService;
 
     @Transactional
     public CreateBookingResponse createBooking(Long userId, CreateBookingRequest request) {
@@ -67,6 +69,7 @@ public class BookingService {
         Set<Long> scheduleIds = new HashSet<>();
         List<Long> notHoldByMeSeatIds = new ArrayList<>();
         List<Long> reservedSeatIds = new ArrayList<>();
+        Map<Long, String> holdTokens = new HashMap<>();
         Long minTtlSeconds = null;
         BigDecimal totalPrice = BigDecimal.ZERO;
 
@@ -77,7 +80,7 @@ public class BookingService {
                 continue;
             }
 
-            String owner = redisLockRepository.getSeatOwner(
+            RedisLockRepository.SeatHold hold = redisLockRepository.getSeatHold(
                     request.getConcertId(),
                     seat.getScheduleId(),
                     seat.getSeatId()
@@ -88,11 +91,12 @@ public class BookingService {
                     seat.getSeatId()
             );
 
-            if (!Objects.equals(owner, String.valueOf(userId)) || ttl == null) {
+            if (hold == null || !hold.userId().equals(String.valueOf(userId)) || ttl == null) {
                 notHoldByMeSeatIds.add(seat.getSeatId());
                 continue;
             }
 
+            holdTokens.put(seat.getSeatId(), hold.token());
             totalPrice = totalPrice.add(seat.getPrice());
             minTtlSeconds = (minTtlSeconds == null) ? ttl : Math.min(minTtlSeconds, ttl);
         }
@@ -120,6 +124,8 @@ public class BookingService {
         booking.setStatus("HOLDING");
         booking.setCreatedAt(now);
         booking.setExpiresAt(expiresAt);
+        booking.setSeatSessionId(
+                seatSessionService.findCurrent(userId, request.getConcertId(), booking.getScheduleId()));
 
         Booking saved = bookingRepository.save(booking);
 
@@ -127,6 +133,7 @@ public class BookingService {
             BookingItem item = new BookingItem();
             item.setBookingId(saved.getId());
             item.setSeatId(seatId);
+            item.setHoldToken(holdTokens.get(seatId));
             return item;
         }).toList();
         bookingItemRepository.saveAll(items);

@@ -2,7 +2,7 @@
 -- Only after 01-schema.sql, only in an isolated seat_test database.
 BEGIN;
 TRUNCATE ticketing.ticketing_outbox, ticketing.ticketing_inbox_events,
-    ticketing.reconciliation_tasks, ticketing.booking_items, ticketing.bookings,
+    ticketing.seat_cleanup_tasks, ticketing.reconciliation_tasks, ticketing.booking_items, ticketing.bookings,
     queue.user_artist_fan_scores, concert.seats, concert.schedules,
     concert.concerts, concert.artist, auth.users RESTART IDENTITY;
 INSERT INTO auth.users (id, email, password, name, fan_score, created_at)

@@ -29,3 +29,10 @@ CREATE TABLE IF NOT EXISTS comparison_token (
     payload VARCHAR(256) NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comparison_user_version (
+    concert_id BIGINT NOT NULL,
+    schedule_id BIGINT NOT NULL,
+    user_id VARCHAR(128) NOT NULL,
+    version BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (concert_id, schedule_id, user_id)
+);

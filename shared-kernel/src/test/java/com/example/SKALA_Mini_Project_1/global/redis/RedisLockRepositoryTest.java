@@ -1,6 +1,7 @@
 package com.example.SKALA_Mini_Project_1.global.redis;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -12,6 +13,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.SetOperations;
@@ -58,8 +60,14 @@ class RedisLockRepositoryTest {
         int released = repository.releaseUserHeldSeats(1001L, 1001L, "4");
 
         assertThat(released).isZero();
-        verifyOwnerCheckedInScript("1357", holdSetKey);
-        verifyOwnerCheckedInScript("1507", holdSetKey);
+        // One script for all seats, so that a failure cannot leave a part of them held (#29).
+        ArgumentCaptor<List<String>> keys = ArgumentCaptor.captor();
+        verify(redisTemplate).execute(
+                ArgumentMatchers.<RedisScript<Long>>any(), keys.capture(), eq("4"), any(), any());
+        assertThat(keys.getValue()).startsWith(holdSetKey).containsExactlyInAnyOrder(
+                holdSetKey,
+                "seat:concert:1001:schedule:1001:seatId:1357",
+                "seat:concert:1001:schedule:1001:seatId:1507");
     }
 
     /** The owner check and the hold set removal must reach Redis as one script, not as separate commands (#50). */

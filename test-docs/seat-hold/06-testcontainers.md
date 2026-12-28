@@ -53,6 +53,9 @@ bash gradlew :ticketing-service:seatIntegrationTest --tests '*BookingInvariantIn
 | 예약 native query | 실제 예약 항목·금액·TTL 기반 만료 검사 |
 | TC-19 | 두 실제 트랜잭션/커넥션이 충돌 조회 후 저장 전 barrier, 활성 예약 최대 1개 |
 | TC-20 | A Redis·DB 만료 주입→B 재선점/예약→A/B 확정 양 순서. DB 확정 최대 1개 및 응답/커밋 상태 일치 |
+| TC-21 | 예약 행 잠금 대기열에 같은 확정 6건을 대기시킨 뒤 실행하고 다시 반복. 확정·Outbox·팬 점수 반영 호출 각 1회. `*BookingConfirmationIntegrationTest` |
+| TC-22 | 같은 방식으로 확정과 취소, 확정과 만료를 양쪽 순서로 실행. 예약·좌석·Outbox 일치 |
+| 확정 좌석 수(#26) | 변경된 좌석 수가 예약 좌석 수와 다르면 전체 롤백, 같은 이벤트 재처리 |
 
 TC-15는 약 5분이 걸린다. TC-20의 짧은 Redis TTL/DB expires_at 주입은 경계 재현이며
 TC-15의 실제 TTL 검증을 대체하지 않는다. TC-19 test-only Aspect는 실제 native query가
