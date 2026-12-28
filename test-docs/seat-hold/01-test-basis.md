@@ -29,7 +29,7 @@ INV-06의 HOLDING 유효 기준은 DB 기준 시각에서 `expires_at > now`다.
 | 일괄 선점 | 좌석별 Lua 호출, 실패 시 이번 요청의 신규 선점 보상 해제 | SeatReservationService |
 | 중복 ID | 서비스는 중복 제거, HTTP DTO는 원본 목록 길이 최대 4개 검사 | [BatchSeatHoldRequest](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/seats/dto/BatchSeatHoldRequest.java) |
 | 예약 생성 | 충돌 조회 → Redis 소유자·TTL 확인 → 예약과 항목 저장. 최소 TTL로 만료 설정 | [BookingService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/bookings/service/BookingService.java) |
-| 확정 | 예약 행 잠금, 선점 검증 실패 시 경고 후 계속 확정, 좌석 UPDATE 건수 미확인 | [TicketingFinalizationService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/finalization/service/TicketingFinalizationService.java) |
+| 확정 | 예약 행 잠금, 좌석 행 잠금 뒤 예약 만료(`expires_at`)와 다른 활성 예약 유무로 판단하고 아니면 거절(#54), 좌석 UPDATE 건수 미확인 | [TicketingFinalizationService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/finalization/service/TicketingFinalizationService.java) |
 | 정리 | DB 커밋 후 사용자/회차의 선점 전체와 접근 키 정리 | TicketingFinalizationService |
 | 좌석 접근 | 보안 설정은 JWT 인증을 요구. hold에서 입장 접근 키 검사는 확인되지 않음 | [SecurityConfig](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/global/config/SecurityConfig.java), SeatController |
 
@@ -41,8 +41,8 @@ INV-06의 HOLDING 유효 기준은 DB 기준 시각에서 `expires_at > now`다.
 | --- | --- | --- |
 | POL-01 | 단일 선점의 재시도 의미 | 현재 토글 동작을 특성 테스트로 기록. 유지형 API 또는 요청 ID 멱등성 여부는 미결정. TC-04 |
 | POL-02 | 일괄 실패의 범위 | 기존 선점 유지, 이번 신규 선점 전부 정리 제안. 장애 시 정리 완료 기한도 미결정. TC-11~13, 25 |
-| POL-03 | 예약 생성 후 해제·재선점 | 진행 중 예약 좌석 변경 허용 여부와 Redis/DB 충돌 시 우선권 미결정. TC-18~20 |
-| POL-04 | 늦은 결제 확정 | 선점 만료 이후 결제 수용·환불·보정 정책 미결정. 중복 확정 금지는 항상 적용. TC-20~22 |
+| POL-03 | 예약 생성 후 해제·재선점 | Redis와 DB가 다르면 DB 예약을 우선한다(2026-12-25 결정, #54). 예약 후 선점을 해제해도 예약은 취소·만료 전까지 유효하다. 진행 중 예약의 좌석 변경 허용 여부는 미결정. TC-18~20 |
+| POL-04 | 늦은 결제 확정 | 예약 만료 뒤에는 확정하지 않고 결제를 자동 환불한다(실패한 건만 수동 승인). 중복 확정 금지는 항상 적용. TC-20~22 |
 | POL-05 | 대기열 입장 강제 | JWT만 있는 사용자의 hold 허용 여부 미결정. TC-08 |
 | POL-06 | 정리 대상 | 예약 좌석만 정리할지 같은 사용자의 해당 회차 전체를 정리할지 미결정. TC-24 |
 | POL-07 | 성능 목표 | 예상 동시 사용자·요청률·p95/p99·오류율·복구 시간 목표 미결정. TC-27 |

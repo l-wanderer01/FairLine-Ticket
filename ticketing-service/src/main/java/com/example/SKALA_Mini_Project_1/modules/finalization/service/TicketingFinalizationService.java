@@ -84,21 +84,24 @@ public class TicketingFinalizationService {
             );
         }
 
-        HoldValidationResult holdValidation = validateHold(context);
-        if (!holdValidation.valid()) {
-            // Policy: a seat hold lives only for its Redis TTL (5 minutes). Once it has expired,
-            // the hold is canceled, so the booking is never confirmed, whether or not another
-            // booking has taken the seat. Seats are not released here: they may already be held
-            // or reserved by another booking.
+        // Lock the seat rows by id, in the same order as createBooking: a confirmation and a booking of the same
+        // seats cannot deadlock, and no other booking of these seats can appear between the check and the commit.
+        // The expiry is read after the lock, because the booking may expire while this transaction waits for it.
+        seatRepository.lockSeatsForBooking(context.seatIds());
+        BookingValidationResult validation = validateBooking(booking, context);
+        if (!validation.valid()) {
+            // Policy: a booking is valid until expires_at, which createBooking sets to the end of the seat hold
+            // (5 minutes). After that it is never confirmed, whether or not another booking has taken the seat.
+            // Seats are not released here: they may already be held or reserved by another booking.
             log.warn(
-                    "Rejecting booking confirmation with expired or missing Redis hold. bookingId={}, paymentId={}, userId={}, concertId={}, scheduleId={}, seatIds={}, details={}",
+                    "Rejecting confirmation of an expired or conflicting booking. bookingId={}, paymentId={}, userId={}, concertId={}, scheduleId={}, seatIds={}, details={}",
                     booking.getId(),
                     request.paymentId(),
                     booking.getUserId(),
                     context.concertId(),
                     context.scheduleId(),
                     context.seatIds(),
-                    holdValidation.details()
+                    validation.details()
             );
             booking.setStatus(BOOKING_STATUS_CANCELED);
             booking.setCanceledAt(processedAt);
@@ -118,9 +121,6 @@ public class TicketingFinalizationService {
             );
         }
 
-        // The UPDATE below locks seat rows in whatever order its plan visits them. Lock them by id first, in the
-        // same order as createBooking, so that a confirmation and a booking of the same seats cannot deadlock.
-        seatRepository.lockSeatsForBooking(context.seatIds());
         seatRepository.reserveSeatsByBookingId(booking.getId());
         // reserveSeatsByBookingId clears the persistence context (clearAutomatically = true),
         // so the booking loaded above is detached here. Changes to it would never be flushed.
@@ -138,7 +138,7 @@ public class TicketingFinalizationService {
                 "CONFIRMED",
                 confirmed,
                 context,
-                holdValidation.valid(),
+                true,
                 null,
                 request.paymentId(),
                 request.pgOrderId(),
@@ -324,21 +324,19 @@ public class TicketingFinalizationService {
         );
     }
 
-    private HoldValidationResult validateHold(BookingContext context) {
-        if (context.scheduleId() == null || context.userId() == null) {
-            return new HoldValidationResult(false, List.of("scheduleId or userId is null"));
+    /**
+     * Decides from the database alone. Redis may have lost the seat holds (restart without persistence, new volume)
+     * or be down, while the booking is still valid. Must be called after the seat rows are locked.
+     */
+    private BookingValidationResult validateBooking(Booking booking, BookingContext context) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        OffsetDateTime expiresAt = booking.getExpiresAt();
+        if (expiresAt == null || !expiresAt.isAfter(now)) {
+            return new BookingValidationResult(false, "expiresAt=" + expiresAt + ",now=" + now);
         }
-
-        String expectedOwner = String.valueOf(context.userId());
-        List<String> invalidSeats = new java.util.ArrayList<>();
-        for (Long seatId : context.seatIds()) {
-            String owner = redisLockRepository.getSeatOwner(context.concertId(), context.scheduleId(), seatId);
-            Long ttl = redisLockRepository.getSeatLockTtlSeconds(context.concertId(), context.scheduleId(), seatId);
-            if (!expectedOwner.equals(owner) || ttl == null || ttl <= 0) {
-                invalidSeats.add("seatId=" + seatId + ",owner=" + owner + ",ttl=" + ttl);
-            }
-        }
-        return new HoldValidationResult(invalidSeats.isEmpty(), invalidSeats);
+        List<Long> conflictSeatIds = bookingItemRepository.findSeatIdsActiveInOtherBookings(
+                context.seatIds(), booking.getId(), now);
+        return new BookingValidationResult(conflictSeatIds.isEmpty(), "conflictSeatIds=" + conflictSeatIds);
     }
 
     private OffsetDateTime resolveTime(OffsetDateTime requestedAt) {
@@ -432,9 +430,9 @@ public class TicketingFinalizationService {
     ) {
     }
 
-    private record HoldValidationResult(
+    private record BookingValidationResult(
             boolean valid,
-            List<String> details
+            String details
     ) {
     }
 }

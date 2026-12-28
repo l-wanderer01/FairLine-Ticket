@@ -55,6 +55,28 @@ public interface BookingItemRepository extends JpaRepository<BookingItem, Long> 
             @Param("now") OffsetDateTime now
     );
 
+    /** Same rule as findActiveConflictSeatIds, without the booking that is being confirmed. */
+    @Query(
+            value = """
+                    SELECT DISTINCT bi.seat_id
+                    FROM ticketing.booking_items bi
+                    JOIN ticketing.bookings b ON b.id = bi.booking_id
+                    WHERE bi.seat_id IN (:seatIds)
+                      AND b.id <> :bookingId
+                      AND (
+                          b.status = 'CONFIRMED'
+                          OR (b.status = 'HOLDING' AND b.expires_at IS NOT NULL AND b.expires_at > :now)
+                      )
+                    ORDER BY bi.seat_id
+                    """,
+            nativeQuery = true
+    )
+    List<Long> findSeatIdsActiveInOtherBookings(
+            @Param("seatIds") List<Long> seatIds,
+            @Param("bookingId") UUID bookingId,
+            @Param("now") OffsetDateTime now
+    );
+
     @Query(
             value = """
                     SELECT s.id AS seat_id,
