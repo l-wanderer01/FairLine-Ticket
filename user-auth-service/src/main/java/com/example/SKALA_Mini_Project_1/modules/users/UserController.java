@@ -3,6 +3,8 @@ package com.example.SKALA_Mini_Project_1.modules.users;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -134,6 +136,8 @@ public class UserController {
         } catch (IllegalArgumentException e) {
             ErrorResponse error = ErrorResponse.of(HttpStatus.BAD_REQUEST.value(), e.getMessage());
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+        } catch (RedisConnectionFailureException | QueryTimeoutException e) {
+            throw e; // GlobalExceptionHandler: 503
         } catch (Exception e) {
             ErrorResponse error = ErrorResponse.of(
                 HttpStatus.INTERNAL_SERVER_ERROR.value(), 

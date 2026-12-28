@@ -137,6 +137,20 @@ public class RedisLockRepository {
             end
             return released
             """;
+    // Releases every seat of the hold set that the user still owns, in one script: a failure cannot leave a part of the
+    // seats held. A seat another user holds by now is only removed from the set.
+    // KEYS: hold set, seat keys. ARGV: user ID, then seat ID per seat key. Returns the number of released seats.
+    private static final String RELEASE_ALL_SCRIPT = OWNER_FUNCTION + """
+            local released = 0
+            for i = 2, #KEYS do
+                if owner(KEYS[i]) == ARGV[1] then
+                    redis.call('DEL', KEYS[i])
+                    released = released + 1
+                end
+                redis.call('SREM', KEYS[1], ARGV[i])
+            end
+            return released
+            """;
     // The owner check and SREM must be one script: with separate commands, the same user can hold the
     // expired seat again in between, and SREM would then drop a valid hold from the limit count.
     private static final String REMOVE_HOLD_IF_NOT_OWNER_SCRIPT = OWNER_FUNCTION + """
@@ -397,25 +411,24 @@ public class RedisLockRepository {
     public int releaseUserHeldSeats(Long concertId, Long scheduleId, String userId) {
         String holdSetKey = RedisKeyGenerator.seatUserHoldsKey(concertId, scheduleId, userId);
         Set<String> seatIds = redisTemplate.opsForSet().members(holdSetKey);
-        int released = 0;
 
         if (seatIds != null && !seatIds.isEmpty()) {
-            for (String seatIdRaw : seatIds) {
-                Long seatId;
+            List<String> keys = new ArrayList<>(List.of(holdSetKey));
+            List<String> args = new ArrayList<>(List.of(userId));
+            for (String seatId : seatIds) {
                 try {
-                    seatId = Long.parseLong(seatIdRaw);
+                    keys.add(RedisKeyGenerator.seatLockKey(concertId, scheduleId, Long.parseLong(seatId)));
+                    args.add(seatId);
                 } catch (NumberFormatException e) {
-                    redisTemplate.opsForSet().remove(holdSetKey, seatIdRaw);
-                    continue;
-                }
-                if (unlockSeatIfOwner(concertId, scheduleId, seatId, userId)) {
-                    released++;
+                    redisTemplate.opsForSet().remove(holdSetKey, seatId);
                 }
             }
-            // Redis deletes a set when its last member is removed, so no separate DEL is needed.
-            return released;
+            Long released = redisTemplate.execute(
+                    new DefaultRedisScript<>(RELEASE_ALL_SCRIPT, Long.class), keys, args.toArray());
+            return released == null ? 0 : released.intValue();
         }
 
+        int released = 0;
         // 기존 스캔 기반 데이터가 남아있는 경우를 위한 호환성 해제
         Set<String> keys = scanKeys("seat:concert:" + concertId + ":schedule:" + scheduleId + ":*");
         if (keys == null || keys.isEmpty()) {

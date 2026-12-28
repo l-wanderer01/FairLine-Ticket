@@ -9,6 +9,7 @@ import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -167,16 +168,31 @@ public class SeatReservationService {
             throw new IllegalArgumentException("콘서트/회차 정보가 일치하지 않습니다.");
         }
 
-        int releasedSeatCount = releaseAllSeatHolds(scheduleId, userId);
-
-        Long active = seatSessionService.close(
-                userId, concertId, scheduleId, seatSessionService.findCurrent(userId, concertId, scheduleId));
+        int releasedSeatCount;
+        try {
+            releasedSeatCount = releaseAllSeatHolds(scheduleId, userId);
+        } catch (DataAccessException e) {
+            // The client does not repeat this request, so a failed release must not keep the session open as well.
+            try {
+                closeCurrentSession(userId, concertId, scheduleId);
+            } catch (DataAccessException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
+        Long active = closeCurrentSession(userId, concertId, scheduleId);
 
         return new LeaveSeatScreenResult(
                 releasedSeatCount,
                 active != null,
                 active == null ? -1L : active
         );
+    }
+
+    /** @return the active count after the decrement, or null if there was no session to close */
+    private Long closeCurrentSession(Long userId, Long concertId, Long scheduleId) {
+        return seatSessionService.close(
+                userId, concertId, scheduleId, seatSessionService.findCurrent(userId, concertId, scheduleId));
     }
 
     private Seat validateSeat(Long scheduleId, Long seatId) {

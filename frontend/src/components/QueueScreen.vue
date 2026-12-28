@@ -139,6 +139,11 @@ async function checkStatus() {
       }
     );
 
+    // 오류 응답에는 순번이 없다. 대기열에서 빠진 것으로 처리하지 않고 다음 주기에 다시 조회한다.
+    if (!res.ok) {
+      throw new Error(`대기열 상태 조회 실패 (${res.status})`);
+    }
+
     const data = await res.json();
     console.log("status data:", data);
 
