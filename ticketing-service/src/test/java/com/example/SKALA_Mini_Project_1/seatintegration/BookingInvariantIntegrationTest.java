@@ -263,8 +263,8 @@ class BookingInvariantIntegrationTest extends SeatIntegrationSupport {
     void bookingStaysConfirmableAfterItsHoldIsReleased() throws Exception {
         seats.reserveSeatTemporary(301L, 401L, 101L);
         UUID id = bookings.createBooking(101L, request()).getBookingId();
-        // Selecting the same seat again releases the hold. The booking is only ended by cancel or expiry.
-        seats.reserveSeatTemporary(301L, 401L, 101L);
+        // Releasing the hold does not end the booking. Only cancel or expiry does.
+        seats.releaseSeatHold(301L, 401L, 101L);
         assertThat(owner(401)).isNull();
         assertThat(finalizations.confirmBooking(confirm(id)).outcome()).isEqualTo("CONFIRMED");
         assertThat(bookingStatus(id)).isEqualTo("CONFIRMED");

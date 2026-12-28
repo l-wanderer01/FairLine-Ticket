@@ -52,7 +52,7 @@ TC-02: 409,owner=101 유지, B holds에 401 없음. 재시도 때문에 TTL이 �
 관측 시각이 달라 TTL은 자연 감소하므로 전후 수치·시각을 함께 비교한다.
 TC-05: B 해제 409 및 owner 유지, A 해제 200/released, 재해제 200/already_released.
 최종 owner 없음/PTTL=-2/A holds에 401 없음. 각 응답 뒤 필요하면 observe를 추가해 중간 상태도 보존한다.
-단일 POST는 토글이므로 실수로 본인 hold를 반복하면 해제된다.
+본인 hold를 반복하면 200/held이고 선점과 TTL은 그대로다. 해제는 DELETE로만 한다.
 
 ## TC-10 → TC-06: 일괄 4석 및 제한
 
