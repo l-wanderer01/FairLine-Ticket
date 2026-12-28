@@ -30,7 +30,7 @@ INV-06의 HOLDING 유효 기준은 DB 기준 시각에서 `expires_at > now`다.
 | 중복 ID | 서비스는 중복 제거, HTTP DTO는 원본 목록 길이 최대 4개 검사 | [BatchSeatHoldRequest](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/seats/dto/BatchSeatHoldRequest.java) |
 | 예약 생성 | 충돌 조회 → Redis 소유자·TTL 확인 → 예약과 항목 저장. 최소 TTL로 만료 설정 | [BookingService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/bookings/service/BookingService.java) |
 | 확정 | 예약 행 잠금, 좌석 행 잠금 뒤 예약 만료(`expires_at`)와 다른 활성 예약 유무로 판단하고 아니면 거절(#54), 좌석 UPDATE 건수 미확인 | [TicketingFinalizationService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/finalization/service/TicketingFinalizationService.java) |
-| 정리 | DB 커밋 후 사용자/회차의 선점 전체와 접근 키 정리 | TicketingFinalizationService |
+| 정리 | DB 커밋 후 그 예약의 좌석·holdToken과 입장 세션만 정리. 작업을 예약 변경과 같은 트랜잭션에 기록하고 실패 시 재시도(#27) | [SeatCleanupService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/seatcleanup/service/SeatCleanupService.java) |
 | 좌석 접근 | 보안 설정은 JWT 인증을 요구. hold에서 입장 접근 키 검사는 확인되지 않음 | [SecurityConfig](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/global/config/SecurityConfig.java), SeatController |
 
 위 동작은 코드 분석 결과다. 위험은 재현 전까지 확정 결함으로 기록하지 않는다. 특히 Redis 단일 Lua의 원자성과 일괄 요청 전체의 원자성은 다르다.
@@ -44,7 +44,7 @@ INV-06의 HOLDING 유효 기준은 DB 기준 시각에서 `expires_at > now`다.
 | POL-03 | 예약 생성 후 해제·재선점 | Redis와 DB가 다르면 DB 예약을 우선한다(2026-12-25 결정, #54). 예약 후 선점을 해제해도 예약은 취소·만료 전까지 유효하다. 진행 중 예약의 좌석 변경 허용 여부는 미결정. TC-18~20 |
 | POL-04 | 늦은 결제 확정 | 예약 만료 뒤에는 확정하지 않고 결제를 자동 환불한다(실패한 건만 수동 승인). 중복 확정 금지는 항상 적용. TC-20~22 |
 | POL-05 | 대기열 입장 강제 | JWT만 있는 사용자의 hold 허용 여부 미결정. TC-08 |
-| POL-06 | 정리 대상 | 예약 좌석만 정리할지 같은 사용자의 해당 회차 전체를 정리할지 미결정. TC-24 |
+| POL-06 | 정리 대상 | 예약에 연결된 좌석·토큰과 세션만 정리하고 같은 사용자의 새 선점·새 세션은 유지한다(이슈 #27 완료 조건). TC-24 |
 | POL-07 | 성능 목표 | 예상 동시 사용자·요청률·p95/p99·오류율·복구 시간 목표 미결정. TC-27 |
 
 정책 결정 시 결정일·근거·선택한 동작을 이 표에 추가하고 해당 기대 결과를 갱신한다.

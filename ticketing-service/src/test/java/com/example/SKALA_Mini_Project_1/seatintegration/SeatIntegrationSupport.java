@@ -77,7 +77,7 @@ abstract class SeatIntegrationSupport {
 
     String key(long seat) { return RedisKeyGenerator.seatLockKey(201L, 301L, seat); }
     String holds(long user) { return RedisKeyGenerator.seatUserHoldsKey(201L, 301L, String.valueOf(user)); }
-    String owner(long seat) { return redis.opsForValue().get(key(seat)); }
+    String owner(long seat) { return locks.getSeatOwner(201L, 301L, seat); }
     long ttl(long seat) { return redis.getExpire(key(seat), TimeUnit.MILLISECONDS); }
 
     <T> List<T> concurrent(int count, IntFunction<T> action) throws Exception {

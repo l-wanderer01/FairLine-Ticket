@@ -3,10 +3,13 @@ package com.example.SKALA_Mini_Project_1.seatintegration;
 import com.example.SKALA_Mini_Project_1.global.redis.RedisLockRepository;
 import com.example.SKALA_Mini_Project_1.modules.seats.repository.SeatRepository;
 import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatReservationService;
+import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatSessionService;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -43,12 +46,34 @@ class SeatReleaseRaceIntegrationTest extends SeatIntegrationSupport {
         AtomicBoolean heldAgain = new AtomicBoolean();
         RedisTemplate<String, String> template = holdAgainAfterFirstSeatCommand(heldAgain);
         SeatReservationService racing =
-                new SeatReservationService(seatRepository, new RedisLockRepository(template), template);
+                new SeatReservationService(seatRepository, new RedisLockRepository(template), new SeatSessionService(template));
 
         racing.releaseSeatHold(301L, 401L, 101L);
 
         assertThat(heldAgain).isTrue();
         assertSeat401IsCountedTowardLimit();
+    }
+
+    /** TC-16: the hold that the release has read expires, and the seat is held again before the release continues. */
+    @ParameterizedTest(name = "TC-16 seat is held again by user {0}")
+    @ValueSource(longs = {101, 102})
+    void tc16DelayedReleaseKeepsTheHoldThatReplacedItsOwn(long nextUser) {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        AtomicBoolean replaced = new AtomicBoolean();
+        RedisTemplate<String, String> template = afterFirstSeatCommand(() -> {
+            if (replaced.compareAndSet(false, true)) {
+                redis.delete(key(401)); // what the TTL does
+                seats.reserveSeatTemporary(301L, 401L, nextUser);
+            }
+        });
+        SeatReservationService delayed =
+                new SeatReservationService(seatRepository, new RedisLockRepository(template), new SeatSessionService(template));
+
+        delayed.releaseSeatHold(301L, 401L, 101L);
+
+        assertThat(replaced).isTrue();
+        assertThat(owner(401)).isEqualTo(String.valueOf(nextUser));
+        assertThat(redis.opsForSet().members(holds(nextUser))).containsExactly("401");
     }
 
     @Test
@@ -98,19 +123,23 @@ class SeatReleaseRaceIntegrationTest extends SeatIntegrationSupport {
     }
 
     /** Runs the competing hold right after the first Redis command that reads the seat key (GET or a script). */
-    @SuppressWarnings("unchecked")
     private RedisTemplate<String, String> holdAgainAfterFirstSeatCommand(AtomicBoolean heldAgain) {
+        return afterFirstSeatCommand(() -> holdAgainOnce(heldAgain));
+    }
+
+    @SuppressWarnings("unchecked")
+    private RedisTemplate<String, String> afterFirstSeatCommand(Runnable competitor) {
         RedisTemplate<String, String> template = spy(redis);
         ValueOperations<String, String> values = mock(ValueOperations.class);
         doReturn(values).when(template).opsForValue();
         when(values.get(any())).thenAnswer(call -> {
             String value = redis.opsForValue().get(call.<String>getArgument(0));
-            holdAgainOnce(heldAgain);
+            competitor.run();
             return value;
         });
         doAnswer(call -> {
             Object result = call.callRealMethod();
-            holdAgainOnce(heldAgain);
+            competitor.run();
             return result;
         }).when(template).execute(any(RedisScript.class), anyList(), any(Object[].class));
         return template;

@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.example.SKALA_Mini_Project_1.global.redis.RedisKeyGenerator;
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.BatchSeatHoldRequest;
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatActionResponse;
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatBatchHoldResponse;
@@ -29,11 +28,9 @@ import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatLeaveScreenRespons
 import com.example.SKALA_Mini_Project_1.modules.seats.dto.SeatSelectRequest;
 import com.example.SKALA_Mini_Project_1.modules.seats.service.QueueEntryTokenService;
 import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatReservationService;
+import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatSessionService;
 
 
-import org.springframework.data.redis.core.RedisTemplate;
-
-import java.time.Duration;
 import java.util.Map;
 
 @RestController
@@ -43,8 +40,8 @@ import java.util.Map;
 public class SeatController {
 
     private final SeatReservationService seatReservationService;
-    private final RedisTemplate<String, String> redisTemplate;
     private final QueueEntryTokenService queueEntryTokenService;
+    private final SeatSessionService seatSessionService;
 
     
 
@@ -254,20 +251,7 @@ public class SeatController {
         }
 
         Long userId = Long.parseLong(parts[0]);
-        redisTemplate.opsForValue().set(
-                RedisKeyGenerator.seatAccessKey(userId, concertId, scheduleId),
-                "1",
-                Duration.ofMinutes(5)
-        );
-        redisTemplate.opsForValue().set(
-                RedisKeyGenerator.seatAccessByScheduleKey(userId, scheduleId),
-                String.valueOf(concertId),
-                Duration.ofMinutes(5)
-        );
-        redisTemplate.opsForSet().add(
-                RedisKeyGenerator.seatAccessIndexKey(concertId, scheduleId),
-                String.valueOf(userId)
-        );
+        seatSessionService.open(userId, concertId, scheduleId);
 
         return ResponseEntity.ok(SeatEnterResponse.success("좌석 선택 화면 입장 성공"));
         }

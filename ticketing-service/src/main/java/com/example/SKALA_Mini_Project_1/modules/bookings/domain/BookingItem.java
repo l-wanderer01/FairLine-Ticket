@@ -26,4 +26,8 @@ public class BookingItem {
 
     @Column(name = "seat_id")
     private Long seatId;
+
+    /** Token of the Redis hold the seat was booked with. Null for holds made before #27. */
+    @Column(name = "hold_token", length = 36)
+    private String holdToken;
 }

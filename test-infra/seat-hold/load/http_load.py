@@ -75,7 +75,8 @@ def consistency(store, mode, success):
     if store == "redis":
         owners = redis_holds()
         held = {}
-        for owner in owners.values():
+        for hold in owners.values():
+            owner = hold.split(":")[0]  # the value is userId:holdToken
             held[owner] = held.get(owner, 0) + 1
         stored, over_limit = len(owners), sum(n > 4 for n in held.values())
     else:

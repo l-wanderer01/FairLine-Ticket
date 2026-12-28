@@ -1,7 +1,7 @@
 package com.example.SKALA_Mini_Project_1.modules.seats.service;
 
 import com.example.SKALA_Mini_Project_1.global.redis.RedisLockRepository;
-import com.example.SKALA_Mini_Project_1.global.redis.RedisKeyGenerator;
+import com.example.SKALA_Mini_Project_1.global.redis.RedisLockRepository.SeatHold;
 import com.example.SKALA_Mini_Project_1.modules.seats.domain.Seat;
 import com.example.SKALA_Mini_Project_1.modules.seats.domain.SeatStatus;
 import com.example.SKALA_Mini_Project_1.modules.seats.repository.SeatRepository;
@@ -9,14 +9,13 @@ import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -41,7 +40,7 @@ public class SeatReservationService {
 
     private final SeatRepository seatRepository;
     private final RedisLockRepository redisLockRepository;
-    private final RedisTemplate<String, String> redisTemplate;
+    private final SeatSessionService seatSessionService;
 
     public SeatHoldResult reserveSeatTemporary(Long scheduleId, Long seatId, Long userId) {
         Seat seat = validateSeat(scheduleId, seatId);
@@ -51,15 +50,15 @@ public class SeatReservationService {
         }
 
         String userIdString = String.valueOf(userId);
-        String currentOwner = redisLockRepository.getSeatOwner(concertId, scheduleId, seatId);
+        SeatHold currentHold = redisLockRepository.getSeatHold(concertId, scheduleId, seatId);
 
-        if (Objects.equals(currentOwner, userIdString)) {
-            redisLockRepository.unlockSeatIfOwner(concertId, scheduleId, seatId, userIdString);
+        if (currentHold != null && currentHold.userId().equals(userIdString)) {
+            redisLockRepository.releaseSeatHold(concertId, scheduleId, seatId, currentHold);
             log.info("좌석 {} 선점 해제 성공 (사용자: {})", seatId, userId);
             return SeatHoldResult.RELEASED;
         }
 
-        if (currentOwner != null) {
+        if (currentHold != null) {
             throw new IllegalStateException("이미 다른 사용자가 선택한 좌석입니다.");
         }
 
@@ -67,7 +66,7 @@ public class SeatReservationService {
                 concertId,
                 scheduleId,
                 seatId,
-                userIdString,
+                RedisLockRepository.newHold(userIdString),
                 MAX_HOLD_SEAT_COUNT
         );
         if (lockResult == RedisLockRepository.SeatLockWithLimitResult.LIMIT_EXCEEDED) {
@@ -121,7 +120,7 @@ public class SeatReservationService {
                 seatsToLock.add(seat);
                 continue;
             }
-            if (Objects.equals(owner, userIdString)) {
+            if (owner.equals(userIdString)) {
                 alreadyHeldByMe.add(seat.getId());
             } else {
                 failedSeatIds.add(seat.getId());
@@ -132,51 +131,52 @@ public class SeatReservationService {
             return new BatchHoldResult(false, List.of(), failedSeatIds);
         }
 
-        List<Long> newlyLockedSeatIds = new ArrayList<>();
+        Map<Long, SeatHold> newHolds = new LinkedHashMap<>();
         for (Seat seat : seatsToLock) {
+            SeatHold hold = RedisLockRepository.newHold(userIdString);
             RedisLockRepository.SeatLockWithLimitResult lockResult = redisLockRepository.lockSeatWithLimit(
                     concertId,
                     scheduleId,
                     seat.getId(),
-                    userIdString,
+                    hold,
                     MAX_HOLD_SEAT_COUNT
             );
             if (lockResult == RedisLockRepository.SeatLockWithLimitResult.LIMIT_EXCEEDED) {
-                for (Long lockedSeatId : newlyLockedSeatIds) {
-                    redisLockRepository.unlockSeatIfOwner(concertId, scheduleId, lockedSeatId, userIdString);
-                }
+                releaseHolds(concertId, scheduleId, newHolds);
                 throw new IllegalArgumentException("좌석은 최대 4매까지만 선택할 수 있습니다.");
             }
             if (lockResult != RedisLockRepository.SeatLockWithLimitResult.LOCKED) {
                 failedSeatIds.add(seat.getId());
-                for (Long lockedSeatId : newlyLockedSeatIds) {
-                    redisLockRepository.unlockSeatIfOwner(concertId, scheduleId, lockedSeatId, userIdString);
-                }
+                releaseHolds(concertId, scheduleId, newHolds);
                 return new BatchHoldResult(false, List.of(), failedSeatIds);
             }
-            newlyLockedSeatIds.add(seat.getId());
+            newHolds.put(seat.getId(), hold);
         }
 
         List<Long> heldSeatIds = new ArrayList<>(alreadyHeldByMe);
-        heldSeatIds.addAll(newlyLockedSeatIds);
+        heldSeatIds.addAll(newHolds.keySet());
         return new BatchHoldResult(true, heldSeatIds, List.of());
+    }
+
+    private void releaseHolds(Long concertId, Long scheduleId, Map<Long, SeatHold> holds) {
+        holds.forEach((seatId, hold) -> redisLockRepository.releaseSeatHold(concertId, scheduleId, seatId, hold));
     }
 
     public SeatReleaseResult releaseSeatHold(Long scheduleId, Long seatId, Long userId) {
         validateSeat(scheduleId, seatId);
         Long concertId = findConcertIdByScheduleId(scheduleId);
 
-        String owner = redisLockRepository.getSeatOwner(concertId, scheduleId, seatId);
-        if (owner == null) {
+        SeatHold hold = redisLockRepository.getSeatHold(concertId, scheduleId, seatId);
+        if (hold == null) {
             redisLockRepository.removeSeatFromUserHolds(concertId, scheduleId, seatId, String.valueOf(userId));
             return SeatReleaseResult.ALREADY_RELEASED;
         }
 
-        if (!Objects.equals(owner, String.valueOf(userId))) {
+        if (!hold.userId().equals(String.valueOf(userId))) {
             throw new IllegalStateException("다른 사용자가 선점한 좌석은 해제할 수 없습니다.");
         }
 
-        boolean released = redisLockRepository.unlockSeatIfOwner(concertId, scheduleId, seatId, String.valueOf(userId));
+        boolean released = redisLockRepository.releaseSeatHold(concertId, scheduleId, seatId, hold);
         return released ? SeatReleaseResult.RELEASED : SeatReleaseResult.ALREADY_RELEASED;
     }
 
@@ -206,25 +206,12 @@ public class SeatReservationService {
 
         int releasedSeatCount = releaseAllSeatHolds(scheduleId, userId);
 
-        String accessKey = RedisKeyGenerator.seatAccessKey(userId, concertId, scheduleId);
-        String accessByScheduleKey = RedisKeyGenerator.seatAccessByScheduleKey(userId, scheduleId);
-        boolean hadAccess = Boolean.TRUE.equals(redisTemplate.hasKey(accessKey));
-
-        redisTemplate.delete(accessKey);
-        redisTemplate.delete(accessByScheduleKey);
-        redisTemplate.opsForSet().remove(
-                RedisKeyGenerator.seatAccessIndexKey(concertId, scheduleId),
-                String.valueOf(userId)
-        );
-
-        Long active = null;
-        if (hadAccess) {
-            active = redisLockRepository.decrementSeatActiveFloorZero(concertId, scheduleId);
-        }
+        Long active = seatSessionService.close(
+                userId, concertId, scheduleId, seatSessionService.findCurrent(userId, concertId, scheduleId));
 
         return new LeaveSeatScreenResult(
                 releasedSeatCount,
-                hadAccess,
+                active != null,
                 active == null ? -1L : active
         );
     }

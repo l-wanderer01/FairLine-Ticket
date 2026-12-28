@@ -67,8 +67,8 @@ public final class SeatLoadServer {
         }
 
         @Override
-        public SeatLockWithLimitResult lockSeatWithLimit(Long concertId, Long scheduleId, Long seatId, String userId, int maxHoldCount) {
-            return switch (store.hold(concertId, scheduleId, seatId, userId)) {
+        public SeatLockWithLimitResult lockSeatWithLimit(Long concertId, Long scheduleId, Long seatId, SeatHold hold, int maxHoldCount) {
+            return switch (store.hold(concertId, scheduleId, seatId, hold.userId())) {
                 case HELD -> SeatLockWithLimitResult.LOCKED;
                 case LIMIT_EXCEEDED -> SeatLockWithLimitResult.LIMIT_EXCEEDED;
                 case ALREADY_HELD -> SeatLockWithLimitResult.ALREADY_LOCKED;
@@ -76,13 +76,14 @@ public final class SeatLoadServer {
         }
 
         @Override
-        public String getSeatOwner(Long concertId, Long scheduleId, Long seatId) {
-            return store.owner(concertId, scheduleId, seatId);
+        public SeatHold getSeatHold(Long concertId, Long scheduleId, Long seatId) {
+            String owner = store.owner(concertId, scheduleId, seatId);
+            return owner == null ? null : new SeatHold(owner, null);
         }
 
         @Override
-        public boolean unlockSeatIfOwner(Long concertId, Long scheduleId, Long seatId, String userId) {
-            return store.release(concertId, scheduleId, seatId, userId);
+        public boolean releaseSeatHold(Long concertId, Long scheduleId, Long seatId, SeatHold hold) {
+            return store.release(concertId, scheduleId, seatId, hold.userId());
         }
     }
 }
