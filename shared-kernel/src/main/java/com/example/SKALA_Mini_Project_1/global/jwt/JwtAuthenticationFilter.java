@@ -3,6 +3,7 @@ package com.example.SKALA_Mini_Project_1.global.jwt;
 import java.io.IOException;
 import java.util.ArrayList;
 
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
@@ -63,6 +64,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 // 5. SecurityContext에 인증 정보 저장
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             }
+        } catch (DataAccessException e) {
+            // 로그아웃된 토큰인지 확인할 수 없으므로 인증하지 않는다. 로그인이 필요한 경로는
+            // JwtAuthenticationEntryPoint가 503으로 응답하고, 공개 경로는 그대로 처리한다.
+            logger.error("Redis 오류로 토큰의 로그아웃 여부를 확인하지 못함", e);
+            JwtAuthenticationEntryPoint.markTokenCheckFailed(request);
         } catch (Exception e) {
             logger.error("JWT 인증 실패", e);
         }

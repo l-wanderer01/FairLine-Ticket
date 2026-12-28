@@ -55,7 +55,8 @@ public class SeatController {
             @ApiResponse(responseCode = "400", description = "요청 좌석 정보 불일치 또는 4매 초과"),
             @ApiResponse(responseCode = "401", description = "인증 필요"),
             @ApiResponse(responseCode = "404", description = "좌석 ID 없음"),
-            @ApiResponse(responseCode = "409", description = "다른 사용자가 이미 선점했거나 판매 완료된 좌석")
+            @ApiResponse(responseCode = "409", description = "다른 사용자가 이미 선점했거나 판매 완료된 좌석"),
+            @ApiResponse(responseCode = "503", description = "Redis 장애로 결과를 확인할 수 없음. 같은 요청을 다시 보낼 수 있음")
     })
     public ResponseEntity<SeatActionResponse> reserveSeat(@RequestBody @Valid SeatSelectRequest requestDto) {
         try {
@@ -115,7 +116,8 @@ public class SeatController {
             @ApiResponse(responseCode = "200", description = "일괄 선점 성공"),
             @ApiResponse(responseCode = "400", description = "요청 형식 오류 또는 4매 초과"),
             @ApiResponse(responseCode = "401", description = "인증 필요"),
-            @ApiResponse(responseCode = "409", description = "일부 좌석 선점 실패")
+            @ApiResponse(responseCode = "409", description = "일부 좌석 선점 실패"),
+            @ApiResponse(responseCode = "503", description = "Redis 장애로 결과를 확인할 수 없음. 같은 요청을 다시 보낼 수 있음")
     })
     public ResponseEntity<SeatBatchHoldResponse> holdSeatsBatch(@RequestBody @Valid BatchSeatHoldRequest request) {
         Long userId = (Long) SecurityContextHolder.getContext()
@@ -150,7 +152,8 @@ public class SeatController {
             @ApiResponse(responseCode = "400", description = "요청 형식 오류"),
             @ApiResponse(responseCode = "401", description = "인증 필요"),
             @ApiResponse(responseCode = "404", description = "좌석 ID 없음"),
-            @ApiResponse(responseCode = "409", description = "다른 사용자가 선점한 좌석")
+            @ApiResponse(responseCode = "409", description = "다른 사용자가 선점한 좌석"),
+            @ApiResponse(responseCode = "503", description = "Redis 장애로 결과를 확인할 수 없음. 같은 요청을 다시 보낼 수 있음")
     })
     public ResponseEntity<SeatActionResponse> releaseSeat(@RequestBody @Valid SeatSelectRequest requestDto) {
         Long userId = (Long) SecurityContextHolder.getContext()
