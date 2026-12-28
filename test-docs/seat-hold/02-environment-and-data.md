@@ -46,7 +46,7 @@ JWT 요청은 `Authorization: Bearer <테스트 JWT>`를 사용한다.
 
 | 동작 | HTTP | 입력 |
 | --- | --- | --- |
-| 단일 선점/토글 | POST /api/seats/hold | scheduleId, section, rowNumber, seatNumber |
+| 단일 선점 | POST /api/seats/hold | scheduleId, section, rowNumber, seatNumber |
 | 단일 해제 | DELETE /api/seats/hold | 위와 동일 |
 | 일괄 선점 | POST /api/seats/holds | concertId, seatIds |
 | 화면 이탈 | POST /api/seats/leave?concertId=...&scheduleId=... | JWT |

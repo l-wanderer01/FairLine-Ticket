@@ -3,9 +3,11 @@ package com.example.SKALA_Mini_Project_1.global.redis;
 import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -52,6 +54,7 @@ public class RedisLockRepository {
                 return value and string.match(value, '^[^:]*')
             end
             """;
+    private static final Duration HOLD_TTL = Duration.ofMinutes(5);
     private static final String LOCK_WITH_LIMIT_SCRIPT = OWNER_FUNCTION + """
             local seatKeyPrefix = ARGV[5]
             local holds = redis.call('SMEMBERS', KEYS[2])
@@ -60,6 +63,10 @@ public class RedisLockRepository {
                 if owner(heldSeatKey) ~= ARGV[1] then
                     redis.call('SREM', KEYS[2], heldSeatId)
                 end
+            end
+
+            if owner(KEYS[1]) == ARGV[1] then
+                return 2
             end
 
             local holdCount = tonumber(redis.call('SCARD', KEYS[2]) or '0')
@@ -75,6 +82,47 @@ public class RedisLockRepository {
 
             redis.call('SADD', KEYS[2], ARGV[4])
             return 1
+            """;
+    // Every check comes before the first write: Redis runs the script without interruption, but does not undo the
+    // writes of a script that fails. Seats the user already owns are kept as they are, including their TTL.
+    // KEYS: hold set, seat keys. ARGV: user ID, limit, TTL, seat key prefix, then seat ID and hold value per seat.
+    // Returns {1}, {-1} if the limit would be exceeded, or {0, seat IDs held by other users}.
+    private static final String LOCK_ALL_WITH_LIMIT_SCRIPT = OWNER_FUNCTION + """
+            local userId, maxHolds, ttl, seatKeyPrefix = ARGV[1], tonumber(ARGV[2]), ARGV[3], ARGV[4]
+            local newSeats = {}
+            local conflicts = {0}
+            for i = 2, #KEYS do
+                local seat = {key = KEYS[i], id = ARGV[2 * i + 1], value = ARGV[2 * i + 2]}
+                local seatOwner = owner(seat.key)
+                if not seatOwner then
+                    table.insert(newSeats, seat)
+                elseif seatOwner ~= userId then
+                    table.insert(conflicts, seat.id)
+                end
+            end
+            if #conflicts > 1 then
+                return conflicts
+            end
+
+            local staleSeatIds = {}
+            local holds = redis.call('SMEMBERS', KEYS[1])
+            for _, heldSeatId in ipairs(holds) do
+                if owner(seatKeyPrefix .. heldSeatId) ~= userId then
+                    table.insert(staleSeatIds, heldSeatId)
+                end
+            end
+            if #holds - #staleSeatIds + #newSeats > maxHolds then
+                return {-1}
+            end
+
+            for _, staleSeatId in ipairs(staleSeatIds) do
+                redis.call('SREM', KEYS[1], staleSeatId)
+            end
+            for _, seat in ipairs(newSeats) do
+                redis.call('SET', seat.key, seat.value, 'PX', ttl)
+                redis.call('SADD', KEYS[1], seat.id)
+            end
+            return {1}
             """;
     // Compares the whole value (user and token). The hold set entry stays only if the same user has a newer hold
     // of the seat: a seat the user does not own must not be counted.
@@ -111,8 +159,14 @@ public class RedisLockRepository {
     public enum SeatLockWithLimitResult {
         LOCKED,
         LIMIT_EXCEEDED,
-        ALREADY_LOCKED
+        /** Another user holds the seat. */
+        ALREADY_LOCKED,
+        /** The same user holds the seat already. The hold and its TTL are unchanged. */
+        ALREADY_OWNED
     }
+
+    /** {@code conflictSeatIds} is filled only for {@code ALREADY_LOCKED}. */
+    public record BatchLockResult(SeatLockWithLimitResult result, List<Long> conflictSeatIds) {}
 
     public static SeatHold newHold(String userId) {
         return new SeatHold(userId, UUID.randomUUID().toString());
@@ -147,7 +201,7 @@ public class RedisLockRepository {
                 List.of(seatKey, holdSetKey),
                 hold.userId(),
                 String.valueOf(maxHoldCount),
-                String.valueOf(Duration.ofMinutes(5).toMillis()),
+                String.valueOf(HOLD_TTL.toMillis()),
                 String.valueOf(seatId),
                 seatLockKeyPrefix(concertId, scheduleId),
                 hold.value()
@@ -159,7 +213,49 @@ public class RedisLockRepository {
         if (result != null && result == -1L) {
             return SeatLockWithLimitResult.LIMIT_EXCEEDED;
         }
+        if (result != null && result == 2L) {
+            return SeatLockWithLimitResult.ALREADY_OWNED;
+        }
         return SeatLockWithLimitResult.ALREADY_LOCKED;
+    }
+
+    /**
+     * Holds all seats or none of them. Seats that the user holds already count as success, so the same request can be
+     * repeated when its response is lost. Every new hold gets its own token: reusing one would let a delayed cleanup
+     * of an earlier booking release the new hold.
+     */
+    public BatchLockResult lockSeatsWithLimit(
+            Long concertId,
+            Long scheduleId,
+            Collection<Long> seatIds,
+            String userId,
+            int maxHoldCount
+    ) {
+        List<String> keys = new ArrayList<>();
+        keys.add(RedisKeyGenerator.seatUserHoldsKey(concertId, scheduleId, userId));
+        List<String> args = new ArrayList<>(List.of(
+                userId,
+                String.valueOf(maxHoldCount),
+                String.valueOf(HOLD_TTL.toMillis()),
+                seatLockKeyPrefix(concertId, scheduleId)));
+        for (Long seatId : new LinkedHashSet<>(seatIds)) {
+            keys.add(RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId));
+            args.add(String.valueOf(seatId));
+            args.add(newHold(userId).value());
+        }
+
+        DefaultRedisScript<List> script = new DefaultRedisScript<>(LOCK_ALL_WITH_LIMIT_SCRIPT, List.class);
+        List<?> reply = redisTemplate.execute(script, keys, args.toArray());
+
+        long status = (Long) reply.get(0);
+        if (status == 1L) {
+            return new BatchLockResult(SeatLockWithLimitResult.LOCKED, List.of());
+        }
+        if (status == -1L) {
+            return new BatchLockResult(SeatLockWithLimitResult.LIMIT_EXCEEDED, List.of());
+        }
+        List<Long> conflictSeatIds = reply.stream().skip(1).map(id -> Long.valueOf(id.toString())).toList();
+        return new BatchLockResult(SeatLockWithLimitResult.ALREADY_LOCKED, conflictSeatIds);
     }
 
     /** Releases the hold that the user has at this moment. A hold that replaces it in the meantime is kept. */

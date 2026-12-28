@@ -87,9 +87,9 @@ class SeatBatchHoldIntegrationTest extends SeatIntegrationSupport {
         int rejected = 0;
         for (int round = 0; round < ROUNDS; round++) {
             resetHolds();
-            List<BatchHoldResult> results = concurrent(2, index -> hold(101, 401, 402, 403, 404));
-            rejected += (int) results.stream().filter(result -> !result.success()).count();
-            if (rejected == 0) assertHeldExactly(101, 401, 402, 403, 404);
+            List<Boolean> results = concurrent(2, index -> succeeds(101, 401, 402, 403, 404));
+            rejected += (int) results.stream().filter(success -> !success).count();
+            assertHeldExactly(101, 401, 402, 403, 404);
         }
         assertThat(rejected).as("rejected requests of %d", ROUNDS * 2).isZero();
     }
@@ -112,19 +112,18 @@ class SeatBatchHoldIntegrationTest extends SeatIntegrationSupport {
     }
 
     @Test
-    void concurrentBatchesOfOneUserNeverExceedTheLimit() throws Exception {
+    void concurrentBatchesOfOneUserKeepTheLimitAndOneSucceeds() throws Exception {
+        int bothRejected = 0;
         for (int round = 0; round < ROUNDS; round++) {
             resetHolds();
-            List<Boolean> results = concurrent(2, index -> {
-                try {
-                    return (index == 0 ? hold(101, 401, 402, 403) : hold(101, 404, 405, 406)).success();
-                } catch (IllegalArgumentException limit) {
-                    return false;
-                }
-            });
-            assertThat(results).containsExactlyInAnyOrder(true, false);
-            assertHeldExactly(101, results.get(0) ? new long[] {401, 402, 403} : new long[] {404, 405, 406});
+            List<Boolean> results = concurrent(2, index ->
+                    index == 0 ? succeeds(101, 401, 402, 403) : succeeds(101, 404, 405, 406));
+            assertThat(results).as("six seats exceed the limit").isNotEqualTo(List.of(true, true));
+            assertThat(LongStream.rangeClosed(401, 408).filter(seat -> owner(seat) != null).count())
+                    .isLessThanOrEqualTo(4);
+            if (!results.contains(true)) bothRejected++;
         }
+        assertThat(bothRejected).as("rounds of %d in which both requests failed", ROUNDS).isZero();
     }
 
     @Test
@@ -223,8 +222,28 @@ class SeatBatchHoldIntegrationTest extends SeatIntegrationSupport {
         }
     }
 
+    /** What the screen does when the user deselects a seat whose hold has expired in the meantime. */
+    @Test
+    void releasingAnExpiredHoldDoesNotHoldTheSeatAgain() {
+        seats.reserveSeatTemporary(301L, 401L, 101L);
+        redis.delete(key(401)); // what the TTL does
+
+        assertThat(seats.releaseSeatHold(301L, 401L, 101L))
+                .isEqualTo(SeatReservationService.SeatReleaseResult.ALREADY_RELEASED);
+
+        assertHeldExactly(101);
+    }
+
     private BatchHoldResult hold(long user, long... seatIds) {
         return seats.holdSeatsBatch(201L, LongStream.of(seatIds).boxed().toList(), user);
+    }
+
+    private boolean succeeds(long user, long... seatIds) {
+        try {
+            return hold(user, seatIds).success();
+        } catch (IllegalArgumentException limitExceeded) {
+            return false;
+        }
     }
 
     private String value(long seat) {

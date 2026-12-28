@@ -24,23 +24,23 @@ INV-06의 HOLDING 유효 기준은 DB 기준 시각에서 `expires_at > now`다.
 
 | 항목 | 현재 구현 | 근거 |
 | --- | --- | --- |
-| 단일 선점 | 같은 소유자가 다시 요청하면 해제하는 토글 | [SeatReservationService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/seats/service/SeatReservationService.java) |
+| 단일 선점 | 같은 소유자가 다시 요청하면 기존 선점과 TTL을 유지하고 성공. 해제는 DELETE만 수행(#24) | [SeatReservationService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/seats/service/SeatReservationService.java) |
 | TTL·수량 | 5분, 사용자/공연/회차별 4석, Lua에서 stale 참조 정리 후 제한 검사 | [RedisLockRepository](../../shared-kernel/src/main/java/com/example/SKALA_Mini_Project_1/global/redis/RedisLockRepository.java) |
-| 일괄 선점 | 좌석별 Lua 호출, 실패 시 이번 요청의 신규 선점 보상 해제 | SeatReservationService |
+| 일괄 선점 | Lua 한 번으로 전체 좌석 검사 후 전부 선점하거나 하나도 선점하지 않음. 본인 선점 좌석은 유지하고 성공 처리(#24) | SeatReservationService, RedisLockRepository |
 | 중복 ID | 서비스는 중복 제거, HTTP DTO는 원본 목록 길이 최대 4개 검사 | [BatchSeatHoldRequest](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/seats/dto/BatchSeatHoldRequest.java) |
 | 예약 생성 | 충돌 조회 → Redis 소유자·TTL 확인 → 예약과 항목 저장. 최소 TTL로 만료 설정 | [BookingService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/bookings/service/BookingService.java) |
 | 확정 | 예약 행 잠금, 좌석 행 잠금 뒤 예약 만료(`expires_at`)와 다른 활성 예약 유무로 판단하고 아니면 거절(#54), 좌석 UPDATE 건수 미확인 | [TicketingFinalizationService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/finalization/service/TicketingFinalizationService.java) |
 | 정리 | DB 커밋 후 그 예약의 좌석·holdToken과 입장 세션만 정리. 작업을 예약 변경과 같은 트랜잭션에 기록하고 실패 시 재시도(#27) | [SeatCleanupService](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/modules/seatcleanup/service/SeatCleanupService.java) |
 | 좌석 접근 | 보안 설정은 JWT 인증을 요구. hold에서 입장 접근 키 검사는 확인되지 않음 | [SecurityConfig](../../ticketing-service/src/main/java/com/example/SKALA_Mini_Project_1/global/config/SecurityConfig.java), SeatController |
 
-위 동작은 코드 분석 결과다. 위험은 재현 전까지 확정 결함으로 기록하지 않는다. 특히 Redis 단일 Lua의 원자성과 일괄 요청 전체의 원자성은 다르다.
+위 동작은 코드 분석 결과다. 위험은 재현 전까지 확정 결함으로 기록하지 않는다. 일괄 선점의 원자성은 Redis에만 해당하며 DB 판매 상태 조회는 포함하지 않는다.
 
 ## 결정할 정책
 
 | ID | 결정 사항 | 테스트에 사용할 제안 / 영향 |
 | --- | --- | --- |
-| POL-01 | 단일 선점의 재시도 의미 | 현재 토글 동작을 특성 테스트로 기록. 유지형 API 또는 요청 ID 멱등성 여부는 미결정. TC-04 |
-| POL-02 | 일괄 실패의 범위 | 기존 선점 유지, 이번 신규 선점 전부 정리 제안. 장애 시 정리 완료 기한도 미결정. TC-11~13, 25 |
+| POL-01 | 단일 선점의 재시도 의미 | 유지형으로 결정(2026-12-28, #24). 재요청은 기존 선점을 유지하고 TTL을 연장하지 않으며 해제는 DELETE로 분리한다. 요청 ID는 사용하지 않는다. 사용자가 해제한 뒤 늦게 도착한 선점 재요청은 새 선점이 되며 최대 5분 유지된다. TC-04 |
+| POL-02 | 일괄 실패의 범위 | 기존 선점은 유지하고 신규 선점은 하나도 만들지 않는다(2026-12-28, #24). 부분 선점이 생기지 않으므로 별도 정리 기한이 필요 없다. TC-11~13, 25 |
 | POL-03 | 예약 생성 후 해제·재선점 | Redis와 DB가 다르면 DB 예약을 우선한다(2026-12-25 결정, #54). 예약 후 선점을 해제해도 예약은 취소·만료 전까지 유효하다. 진행 중 예약의 좌석 변경 허용 여부는 미결정. TC-18~20 |
 | POL-04 | 늦은 결제 확정 | 예약 만료 뒤에는 확정하지 않고 결제를 자동 환불한다(실패한 건만 수동 승인). 중복 확정 금지는 항상 적용. TC-20~22 |
 | POL-05 | 대기열 입장 강제 | JWT만 있는 사용자의 hold 허용 여부 미결정. TC-08 |

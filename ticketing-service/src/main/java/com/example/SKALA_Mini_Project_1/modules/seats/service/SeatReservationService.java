@@ -12,10 +12,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -27,7 +25,7 @@ public class SeatReservationService {
 
     public enum SeatHoldResult {
         HELD,
-        RELEASED
+        ALREADY_HELD
     }
 
     public enum SeatReleaseResult {
@@ -42,6 +40,7 @@ public class SeatReservationService {
     private final RedisLockRepository redisLockRepository;
     private final SeatSessionService seatSessionService;
 
+    /** Repeating the request keeps the hold and its TTL. {@link #releaseSeatHold} releases it. */
     public SeatHoldResult reserveSeatTemporary(Long scheduleId, Long seatId, Long userId) {
         Seat seat = validateSeat(scheduleId, seatId);
         Long concertId = findConcertIdByScheduleId(scheduleId);
@@ -53,9 +52,7 @@ public class SeatReservationService {
         SeatHold currentHold = redisLockRepository.getSeatHold(concertId, scheduleId, seatId);
 
         if (currentHold != null && currentHold.userId().equals(userIdString)) {
-            redisLockRepository.releaseSeatHold(concertId, scheduleId, seatId, currentHold);
-            log.info("좌석 {} 선점 해제 성공 (사용자: {})", seatId, userId);
-            return SeatHoldResult.RELEASED;
+            return SeatHoldResult.ALREADY_HELD;
         }
 
         if (currentHold != null) {
@@ -69,6 +66,9 @@ public class SeatReservationService {
                 RedisLockRepository.newHold(userIdString),
                 MAX_HOLD_SEAT_COUNT
         );
+        if (lockResult == RedisLockRepository.SeatLockWithLimitResult.ALREADY_OWNED) {
+            return SeatHoldResult.ALREADY_HELD;
+        }
         if (lockResult == RedisLockRepository.SeatLockWithLimitResult.LIMIT_EXCEEDED) {
             throw new IllegalArgumentException("좌석은 최대 4매까지만 선택할 수 있습니다.");
         }
@@ -90,7 +90,6 @@ public class SeatReservationService {
             throw new IllegalArgumentException("좌석은 최대 4매까지만 선택할 수 있습니다.");
         }
 
-        String userIdString = String.valueOf(userId);
         List<Seat> seats = new ArrayList<>();
         List<Long> failedSeatIds = new ArrayList<>();
         for (Long seatId : uniqueSeatIds) {
@@ -112,54 +111,18 @@ public class SeatReservationService {
         }
         Long scheduleId = scheduleIds.iterator().next();
 
-        List<Seat> seatsToLock = new ArrayList<>();
-        List<Long> alreadyHeldByMe = new ArrayList<>();
-        for (Seat seat : seats) {
-            String owner = redisLockRepository.getSeatOwner(concertId, scheduleId, seat.getId());
-            if (owner == null) {
-                seatsToLock.add(seat);
-                continue;
-            }
-            if (owner.equals(userIdString)) {
-                alreadyHeldByMe.add(seat.getId());
-            } else {
-                failedSeatIds.add(seat.getId());
-            }
-        }
-
-        if (!failedSeatIds.isEmpty()) {
-            return new BatchHoldResult(false, List.of(), failedSeatIds);
-        }
-
-        Map<Long, SeatHold> newHolds = new LinkedHashMap<>();
-        for (Seat seat : seatsToLock) {
-            SeatHold hold = RedisLockRepository.newHold(userIdString);
-            RedisLockRepository.SeatLockWithLimitResult lockResult = redisLockRepository.lockSeatWithLimit(
-                    concertId,
-                    scheduleId,
-                    seat.getId(),
-                    hold,
-                    MAX_HOLD_SEAT_COUNT
-            );
-            if (lockResult == RedisLockRepository.SeatLockWithLimitResult.LIMIT_EXCEEDED) {
-                releaseHolds(concertId, scheduleId, newHolds);
-                throw new IllegalArgumentException("좌석은 최대 4매까지만 선택할 수 있습니다.");
-            }
-            if (lockResult != RedisLockRepository.SeatLockWithLimitResult.LOCKED) {
-                failedSeatIds.add(seat.getId());
-                releaseHolds(concertId, scheduleId, newHolds);
-                return new BatchHoldResult(false, List.of(), failedSeatIds);
-            }
-            newHolds.put(seat.getId(), hold);
-        }
-
-        List<Long> heldSeatIds = new ArrayList<>(alreadyHeldByMe);
-        heldSeatIds.addAll(newHolds.keySet());
-        return new BatchHoldResult(true, heldSeatIds, List.of());
-    }
-
-    private void releaseHolds(Long concertId, Long scheduleId, Map<Long, SeatHold> holds) {
-        holds.forEach((seatId, hold) -> redisLockRepository.releaseSeatHold(concertId, scheduleId, seatId, hold));
+        RedisLockRepository.BatchLockResult lockResult = redisLockRepository.lockSeatsWithLimit(
+                concertId,
+                scheduleId,
+                uniqueSeatIds,
+                String.valueOf(userId),
+                MAX_HOLD_SEAT_COUNT
+        );
+        return switch (lockResult.result()) {
+            case LOCKED, ALREADY_OWNED -> new BatchHoldResult(true, List.copyOf(uniqueSeatIds), List.of());
+            case ALREADY_LOCKED -> new BatchHoldResult(false, List.of(), lockResult.conflictSeatIds());
+            case LIMIT_EXCEEDED -> throw new IllegalArgumentException("좌석은 최대 4매까지만 선택할 수 있습니다.");
+        };
     }
 
     public SeatReleaseResult releaseSeatHold(Long scheduleId, Long seatId, Long userId) {

@@ -21,7 +21,7 @@ final class RedisReservationStore implements ReservationStore {
         return switch (locks.lockSeatWithLimit(concert, schedule, seat, user, 4)) {
             case LOCKED -> HoldResult.HELD;
             case LIMIT_EXCEEDED -> HoldResult.LIMIT_EXCEEDED;
-            case ALREADY_LOCKED -> HoldResult.ALREADY_HELD;
+            case ALREADY_LOCKED, ALREADY_OWNED -> HoldResult.ALREADY_HELD;
         };
     }
     public String owner(long concert, long schedule, long seat) { return locks.getSeatOwner(concert, schedule, seat); }
