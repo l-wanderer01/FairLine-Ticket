@@ -3,6 +3,7 @@ package com.example.SKALA_Mini_Project_1.seatintegration;
 import com.example.SKALA_Mini_Project_1.global.redis.RedisLockRepository;
 import com.example.SKALA_Mini_Project_1.modules.seats.repository.SeatRepository;
 import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatReservationService;
+import com.example.SKALA_Mini_Project_1.modules.seats.service.SeatSessionService;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.LongStream;
@@ -45,7 +46,7 @@ class SeatReleaseRaceIntegrationTest extends SeatIntegrationSupport {
         AtomicBoolean heldAgain = new AtomicBoolean();
         RedisTemplate<String, String> template = holdAgainAfterFirstSeatCommand(heldAgain);
         SeatReservationService racing =
-                new SeatReservationService(seatRepository, new RedisLockRepository(template), template);
+                new SeatReservationService(seatRepository, new RedisLockRepository(template), new SeatSessionService(template));
 
         racing.releaseSeatHold(301L, 401L, 101L);
 
@@ -66,7 +67,7 @@ class SeatReleaseRaceIntegrationTest extends SeatIntegrationSupport {
             }
         });
         SeatReservationService delayed =
-                new SeatReservationService(seatRepository, new RedisLockRepository(template), template);
+                new SeatReservationService(seatRepository, new RedisLockRepository(template), new SeatSessionService(template));
 
         delayed.releaseSeatHold(301L, 401L, 101L);
 

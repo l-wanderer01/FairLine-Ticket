@@ -39,7 +39,7 @@
 | TC-21 / P0 / 통합 | A의 유효 HOLDING | 확정 요청 1회 후 동일 확정 반복·동시 실행 | 최초 CONFIRMED, 이후 ALREADY_CONFIRMED; 좌석 RESERVED; 팬 점수·outbox 업무 효과 중복 없음. ingress 기록 횟수와 업무 효과는 구분 |
 | TC-22 / P0 / 통합 | A의 HOLDING | confirm과 cancel, confirm과 expire를 각각 barrier로 경합 | 예약 최종 상태 1개; CONFIRMED면 좌석 RESERVED, CANCELED면 다른 확정 소유권 훼손 없음; outbox와 상태 일치 |
 | TC-23 / P0 / 통합 | A·B 접근 세션 각 1개, active=2; A 선점 | A leave 2개를 hadAccess 확인 지점에서 경합. 별도로 A leave와 A 확정 정리 경합 | A 선점·접근 제거, B 유지; active=1 정확히 한 번 감소. active=0이면 중복 차감 결함 |
-| TC-24 / P1 / 통합 | A의 이전 HOLDING 예약을 만료시킨 뒤 A가 새 좌석 S02 선점 | 이전 예약 expire/cancel 정리 수행 | S02 제거 여부 관찰; POL-06 결정 후 판정. 새 세션의 선점 손실 위험을 결과에 명시 |
+| TC-24 / P1 / 통합 | A의 이전 HOLDING 예약을 만료시킨 뒤 A가 새 좌석 S02 선점 | 이전 예약 expire/cancel 정리 수행 | S02 유지, S01만 정리(POL-06) |
 
 ## 장애·확장
 

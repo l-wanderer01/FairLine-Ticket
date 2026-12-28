@@ -1,7 +1,5 @@
 package com.example.SKALA_Mini_Project_1.modules.finalization.service;
 
-import com.example.SKALA_Mini_Project_1.global.redis.RedisKeyGenerator;
-import com.example.SKALA_Mini_Project_1.global.redis.RedisLockRepository;
 import com.example.SKALA_Mini_Project_1.modules.bookings.domain.Booking;
 import com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingItemRepository;
 import com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingRepository;
@@ -12,16 +10,14 @@ import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBooking
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingExpireRequest;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingFinalizationResponse;
 import com.example.SKALA_Mini_Project_1.modules.reconciliation.service.ReconciliationTaskService;
+import com.example.SKALA_Mini_Project_1.modules.seatcleanup.service.SeatCleanupService;
 import com.example.SKALA_Mini_Project_1.modules.seats.repository.SeatRepository;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -40,8 +36,7 @@ public class TicketingFinalizationService {
     private final BookingRepository bookingRepository;
     private final BookingItemRepository bookingItemRepository;
     private final SeatRepository seatRepository;
-    private final RedisLockRepository redisLockRepository;
-    private final RedisTemplate<String, String> redisTemplate;
+    private final SeatCleanupService seatCleanupService;
     private final FanScoreService fanScoreService;
     private final ReconciliationTaskService reconciliationTaskService;
     private final TicketingOutboxRecorder ticketingOutboxRecorder;
@@ -106,6 +101,7 @@ public class TicketingFinalizationService {
             booking.setStatus(BOOKING_STATUS_CANCELED);
             booking.setCanceledAt(processedAt);
             ticketingOutboxRecorder.record("booking.expired", booking.getId(), request.paymentId(), null, processedAt);
+            seatCleanupService.request(booking, context.concertId());
             // INVALID_HOLD is recorded as a reconciliation task for the payment follow-up (refund).
             return response(
                     "INVALID_HOLD",
@@ -132,7 +128,7 @@ public class TicketingFinalizationService {
 
         fanScoreService.applyConfirmedBookingScore(confirmed.getId(), confirmed.getUserId());
         ticketingOutboxRecorder.record("booking.confirmed", confirmed.getId(), request.paymentId(), null, processedAt);
-        scheduleSeatCleanupAfterCommit(context.concertId(), confirmed.getScheduleId(), confirmed.getUserId());
+        seatCleanupService.request(confirmed, context.concertId());
 
         return response(
                 "CONFIRMED",
@@ -289,9 +285,8 @@ public class TicketingFinalizationService {
         seatRepository.lockSeatsForBooking(context.seatIds());
         seatRepository.releaseSeatHoldsByBookingId(bookingId);
         if (!wasConfirmed) {
-            // Holds of a confirmed booking were removed at confirmation. Any hold the user has now
-            // belongs to a new seat selection and must stay.
-            scheduleSeatCleanupAfterCommit(context.concertId(), booking.getScheduleId(), booking.getUserId());
+            // The cleanup of a confirmed booking was already requested at confirmation.
+            seatCleanupService.request(booking, context.concertId());
         }
 
         return response(
@@ -373,53 +368,6 @@ public class TicketingFinalizationService {
         );
         reconciliationTaskService.recordFinalizationMismatchIfNeeded(response);
         return response;
-    }
-
-    private void scheduleSeatCleanupAfterCommit(Long concertId, Long scheduleId, Long userId) {
-        Runnable cleanupTask = () -> cleanupSeatResources(concertId, scheduleId, userId);
-
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            cleanupTask.run();
-            return;
-        }
-
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                cleanupTask.run();
-            }
-        });
-    }
-
-    private void cleanupSeatResources(Long concertId, Long scheduleId, Long userId) {
-        try {
-            String userIdRaw = String.valueOf(userId);
-            redisLockRepository.releaseUserHeldSeats(concertId, scheduleId, userIdRaw);
-
-            String accessKey = RedisKeyGenerator.seatAccessKey(userId, concertId, scheduleId);
-            String accessByScheduleKey = RedisKeyGenerator.seatAccessByScheduleKey(userId, scheduleId);
-            boolean hadAccess = Boolean.TRUE.equals(redisTemplate.hasKey(accessKey))
-                    || Boolean.TRUE.equals(redisTemplate.hasKey(accessByScheduleKey));
-
-            redisTemplate.delete(accessKey);
-            redisTemplate.delete(accessByScheduleKey);
-            redisTemplate.opsForSet().remove(
-                    RedisKeyGenerator.seatAccessIndexKey(concertId, scheduleId),
-                    userIdRaw
-            );
-
-            if (hadAccess) {
-                redisLockRepository.decrementSeatActiveFloorZero(concertId, scheduleId);
-            }
-        } catch (RuntimeException e) {
-            log.warn(
-                    "Deferred seat cleanup failed. concertId={}, scheduleId={}, userId={}, reason={}",
-                    concertId,
-                    scheduleId,
-                    userId,
-                    e.getMessage()
-            );
-        }
     }
 
     private record BookingContext(

@@ -32,6 +32,10 @@ abstract class BookingCleanupScope extends SeatIntegrationSupport {
 
     UUID holdAndBook401(long user) throws Exception {
         seats.reserveSeatTemporary(301L, 401L, user);
+        return book401(user);
+    }
+
+    UUID book401(long user) throws Exception {
         return bookings.createBooking(user, mapper.readValue(
                 "{\"concertId\":201,\"seatIds\":[401]}", CreateBookingRequest.class)).getBookingId();
     }

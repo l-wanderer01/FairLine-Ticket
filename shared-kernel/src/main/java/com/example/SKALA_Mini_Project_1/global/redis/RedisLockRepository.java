@@ -8,7 +8,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.data.redis.connection.RedisConnection;
@@ -23,12 +25,39 @@ import lombok.RequiredArgsConstructor;
 @Repository
 @RequiredArgsConstructor
 public class RedisLockRepository {
-    private static final String LOCK_WITH_LIMIT_SCRIPT = """
+    /**
+     * One hold of a seat. The seat key stores {@code userId:token}, and the token is new for every hold, so a
+     * delayed release can tell the hold it belongs to from a later hold of the same user.
+     * A value without a token was written before tokens were introduced (#27).
+     */
+    public record SeatHold(String userId, String token) {
+        static SeatHold parse(String value) {
+            if (value == null) {
+                return null;
+            }
+            int separator = value.indexOf(':');
+            return separator < 0
+                    ? new SeatHold(value, null)
+                    : new SeatHold(value.substring(0, separator), value.substring(separator + 1));
+        }
+
+        String value() {
+            return token == null ? userId : userId + ":" + token;
+        }
+    }
+
+    private static final String OWNER_FUNCTION = """
+            local function owner(seatKey)
+                local value = redis.call('GET', seatKey)
+                return value and string.match(value, '^[^:]*')
+            end
+            """;
+    private static final String LOCK_WITH_LIMIT_SCRIPT = OWNER_FUNCTION + """
             local seatKeyPrefix = ARGV[5]
             local holds = redis.call('SMEMBERS', KEYS[2])
             for _, heldSeatId in ipairs(holds) do
                 local heldSeatKey = seatKeyPrefix .. heldSeatId
-                if redis.call('GET', heldSeatKey) ~= ARGV[1] then
+                if owner(heldSeatKey) ~= ARGV[1] then
                     redis.call('SREM', KEYS[2], heldSeatId)
                 end
             end
@@ -39,7 +68,7 @@ public class RedisLockRepository {
                 return -1
             end
 
-            local ok = redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[3])
+            local ok = redis.call('SET', KEYS[1], ARGV[6], 'NX', 'PX', ARGV[3])
             if not ok then
                 return 0
             end
@@ -47,20 +76,23 @@ public class RedisLockRepository {
             redis.call('SADD', KEYS[2], ARGV[4])
             return 1
             """;
-    // The hold set entry is removed in both cases: a seat the user does not own must not be counted either.
-    private static final String UNLOCK_IF_OWNER_AND_REMOVE_HOLD_SCRIPT = """
+    // Compares the whole value (user and token). The hold set entry stays only if the same user has a newer hold
+    // of the seat: a seat the user does not own must not be counted.
+    private static final String RELEASE_HOLD_SCRIPT = OWNER_FUNCTION + """
             local released = 0
             if redis.call('GET', KEYS[1]) == ARGV[1] then
                 redis.call('DEL', KEYS[1])
                 released = 1
             end
-            redis.call('SREM', KEYS[2], ARGV[2])
+            if owner(KEYS[1]) ~= ARGV[2] then
+                redis.call('SREM', KEYS[2], ARGV[3])
+            end
             return released
             """;
     // The owner check and SREM must be one script: with separate commands, the same user can hold the
     // expired seat again in between, and SREM would then drop a valid hold from the limit count.
-    private static final String REMOVE_HOLD_IF_NOT_OWNER_SCRIPT = """
-            if redis.call('GET', KEYS[1]) == ARGV[1] then
+    private static final String REMOVE_HOLD_IF_NOT_OWNER_SCRIPT = OWNER_FUNCTION + """
+            if owner(KEYS[1]) == ARGV[1] then
                 return 0
             end
             return redis.call('SREM', KEYS[2], ARGV[2])
@@ -82,13 +114,8 @@ public class RedisLockRepository {
         ALREADY_LOCKED
     }
 
-    public boolean lockSeat(Long concertId, Long scheduleId, Long seatId, String userId) {
-        String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
-
-        Boolean success = redisTemplate.opsForValue()
-                .setIfAbsent(key, userId, Duration.ofMinutes(5));
-
-        return Boolean.TRUE.equals(success);
+    public static SeatHold newHold(String userId) {
+        return new SeatHold(userId, UUID.randomUUID().toString());
     }
 
     public SeatLockWithLimitResult lockSeatWithLimit(
@@ -98,8 +125,18 @@ public class RedisLockRepository {
             String userId,
             int maxHoldCount
     ) {
+        return lockSeatWithLimit(concertId, scheduleId, seatId, newHold(userId), maxHoldCount);
+    }
+
+    public SeatLockWithLimitResult lockSeatWithLimit(
+            Long concertId,
+            Long scheduleId,
+            Long seatId,
+            SeatHold hold,
+            int maxHoldCount
+    ) {
         String seatKey = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
-        String holdSetKey = RedisKeyGenerator.seatUserHoldsKey(concertId, scheduleId, userId);
+        String holdSetKey = RedisKeyGenerator.seatUserHoldsKey(concertId, scheduleId, hold.userId());
 
         DefaultRedisScript<Long> script = new DefaultRedisScript<>();
         script.setScriptText(LOCK_WITH_LIMIT_SCRIPT);
@@ -108,11 +145,12 @@ public class RedisLockRepository {
         Long result = redisTemplate.execute(
                 script,
                 List.of(seatKey, holdSetKey),
-                userId,
+                hold.userId(),
                 String.valueOf(maxHoldCount),
                 String.valueOf(Duration.ofMinutes(5).toMillis()),
                 String.valueOf(seatId),
-                seatLockKeyPrefix(concertId, scheduleId)
+                seatLockKeyPrefix(concertId, scheduleId),
+                hold.value()
         );
 
         if (result != null && result == 1L) {
@@ -124,18 +162,26 @@ public class RedisLockRepository {
         return SeatLockWithLimitResult.ALREADY_LOCKED;
     }
 
+    /** Releases the hold that the user has at this moment. A hold that replaces it in the meantime is kept. */
     public boolean unlockSeatIfOwner(Long concertId, Long scheduleId, Long seatId, String userId) {
-        String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
-        String holdSetKey = RedisKeyGenerator.seatUserHoldsKey(concertId, scheduleId, userId);
-        return unlockKeyIfOwnerAndRemoveHold(key, holdSetKey, userId, seatId);
+        SeatHold hold = getSeatHold(concertId, scheduleId, seatId);
+        if (hold == null || !hold.userId().equals(userId)) {
+            removeSeatFromUserHolds(concertId, scheduleId, seatId, userId);
+            return false;
+        }
+        return releaseSeatHold(concertId, scheduleId, seatId, hold);
     }
 
-    private boolean unlockKeyIfOwnerAndRemoveHold(String key, String holdSetKey, String userId, Long seatId) {
+    /** Releases exactly this hold. A later hold of the seat, by the same or another user, is kept. */
+    public boolean releaseSeatHold(Long concertId, Long scheduleId, Long seatId, SeatHold hold) {
+        String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
+        String holdSetKey = RedisKeyGenerator.seatUserHoldsKey(concertId, scheduleId, hold.userId());
         DefaultRedisScript<Long> script = new DefaultRedisScript<>();
-        script.setScriptText(UNLOCK_IF_OWNER_AND_REMOVE_HOLD_SCRIPT);
+        script.setScriptText(RELEASE_HOLD_SCRIPT);
         script.setResultType(Long.class);
 
-        Long deleted = redisTemplate.execute(script, List.of(key, holdSetKey), userId, String.valueOf(seatId));
+        Long deleted = redisTemplate.execute(
+                script, List.of(key, holdSetKey), hold.value(), hold.userId(), String.valueOf(seatId));
         return deleted != null && deleted > 0;
     }
 
@@ -163,9 +209,9 @@ public class RedisLockRepository {
         Map<Long, String> ownerMap = new HashMap<>();
 
         for (int i = 0; i < seatIds.size(); i++) {
-            String owner = (owners != null) ? owners.get(i) : null;
-            if (owner != null) {
-                ownerMap.put(seatIds.get(i), owner);
+            SeatHold hold = (owners != null) ? SeatHold.parse(owners.get(i)) : null;
+            if (hold != null) {
+                ownerMap.put(seatIds.get(i), hold.userId());
                 heldSeatIds.add(seatIds.get(i));
                 heldKeys.add(keys.get(i));
             }
@@ -203,9 +249,14 @@ public class RedisLockRepository {
     }
 
     public String getSeatOwner(Long concertId, Long scheduleId, Long seatId) {
-        String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
+        SeatHold hold = getSeatHold(concertId, scheduleId, seatId);
+        return hold == null ? null : hold.userId();
+    }
 
-        return redisTemplate.opsForValue().get(key);
+    /** The current hold of the seat, or null if nobody holds it. */
+    public SeatHold getSeatHold(Long concertId, Long scheduleId, Long seatId) {
+        String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
+        return SeatHold.parse(redisTemplate.opsForValue().get(key));
     }
 
     public Long getSeatLockTtlSeconds(Long concertId, Long scheduleId, Long seatId) {
@@ -232,8 +283,8 @@ public class RedisLockRepository {
             }
             int recovered = 0;
             for (String key : keys) {
-                String owner = redisTemplate.opsForValue().get(key);
-                if (!userId.equals(owner)) {
+                SeatHold hold = SeatHold.parse(redisTemplate.opsForValue().get(key));
+                if (hold == null || !Objects.equals(hold.userId(), userId)) {
                     continue;
                 }
                 Long seatId = parseSeatId(key);
@@ -261,8 +312,7 @@ public class RedisLockRepository {
                     redisTemplate.opsForSet().remove(holdSetKey, seatIdRaw);
                     continue;
                 }
-                String key = RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId);
-                if (unlockKeyIfOwnerAndRemoveHold(key, holdSetKey, userId, seatId)) {
+                if (unlockSeatIfOwner(concertId, scheduleId, seatId, userId)) {
                     released++;
                 }
             }
@@ -280,7 +330,9 @@ public class RedisLockRepository {
             if (seatId == null) {
                 continue;
             }
-            if (unlockKeyIfOwnerAndRemoveHold(key, holdSetKey, userId, seatId)) {
+            SeatHold hold = getSeatHold(concertId, scheduleId, seatId);
+            if (hold != null && hold.userId().equals(userId)
+                    && releaseSeatHold(concertId, scheduleId, seatId, hold)) {
                 released++;
             }
         }

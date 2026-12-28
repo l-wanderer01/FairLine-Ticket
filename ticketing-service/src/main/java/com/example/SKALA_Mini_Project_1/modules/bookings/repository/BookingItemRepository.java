@@ -13,6 +13,8 @@ import com.example.SKALA_Mini_Project_1.modules.bookings.domain.BookingItem;
 
 @Repository
 public interface BookingItemRepository extends JpaRepository<BookingItem, Long> {
+    List<BookingItem> findByBookingId(UUID bookingId);
+
     @Query(
             value = """
                     SELECT bi.seat_id
