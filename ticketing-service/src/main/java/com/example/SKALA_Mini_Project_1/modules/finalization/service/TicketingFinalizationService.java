@@ -117,7 +117,14 @@ public class TicketingFinalizationService {
             );
         }
 
-        seatRepository.reserveSeatsByBookingId(booking.getId());
+        int reservedSeats = seatRepository.reserveSeatsByBookingId(booking.getId());
+        if (reservedSeats != context.seatIds().size()) {
+            // A seat of this booking is already RESERVED although no other active booking owns it: the data is
+            // inconsistent. Roll back everything. The payment event must stay retryable: once the booking has expired,
+            // a retry ends in INVALID_HOLD above, which requests the refund.
+            throw new IllegalStateException("예약 좌석을 모두 확정하지 못했습니다. bookingId=" + booking.getId()
+                    + ", seatIds=" + context.seatIds() + ", reservedSeats=" + reservedSeats);
+        }
         // reserveSeatsByBookingId clears the persistence context (clearAutomatically = true),
         // so the booking loaded above is detached here. Changes to it would never be flushed.
         // Reload a managed instance and apply the confirmation to that instance only.
