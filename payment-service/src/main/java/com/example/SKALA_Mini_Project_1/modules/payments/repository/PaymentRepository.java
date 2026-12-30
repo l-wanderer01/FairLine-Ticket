@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -45,15 +46,25 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     List<Payment> findTop100ByBookingIdInOrderByUpdatedAtDesc(Collection<UUID> bookingIds);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    List<Payment> findTop200ByStatusInAndExpiredAtBeforeOrderByExpiredAtAsc(
-            Collection<PaymentStatus> statuses,
-            OffsetDateTime now
-    );
+    /** Submitted payments get expiredAt = hardDeadlineAt, so expiredAt alone decides.
+     * PENDING comes first: PAYING payments can stay due while Toss does not answer and must not fill the limit. */
+    @Query("""
+            select p.id from Payment p
+            where p.status in (com.example.SKALA_Mini_Project_1.modules.payments.domain.PaymentStatus.PENDING,
+                               com.example.SKALA_Mini_Project_1.modules.payments.domain.PaymentStatus.PAYING)
+              and p.expiredAt < :now
+            order by p.status desc, p.expiredAt
+            """)
+    List<UUID> findDueIds(@Param("now") OffsetDateTime now, Limit limit);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    List<Payment> findTop200ByStatusAndHardDeadlineAtBeforeOrderByHardDeadlineAtAsc(
-            PaymentStatus status,
-            OffsetDateTime now
-    );
+    /** Empty if the payment is no longer due, or if another transaction has locked it. */
+    @Query(
+            value = """
+                    SELECT * FROM payment.payments
+                    WHERE id = :id AND status IN ('PENDING', 'PAYING') AND expired_at < :now
+                    FOR UPDATE SKIP LOCKED
+                    """,
+            nativeQuery = true
+    )
+    Optional<Payment> lockIfDue(@Param("id") UUID id, @Param("now") OffsetDateTime now);
 }

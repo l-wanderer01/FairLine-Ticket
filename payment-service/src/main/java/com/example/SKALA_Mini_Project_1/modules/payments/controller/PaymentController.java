@@ -27,6 +27,7 @@ import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentC
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentCreateRequest;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentCreateResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentExitSignalRequest;
+import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentFailRequest;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentGetResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentHistoryItemResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentRefundRequiredItemResponse;
@@ -132,6 +133,28 @@ public class PaymentController {
         return paymentService.cancelByUser(paymentId, userId, request);
     }
 
+    @PostMapping("/{paymentId}/fail")
+    @Operation(summary = "결제 실패 통지", description = "토스가 실패 화면으로 돌려보낸 결제를 FAILED로 바꾸고 예약을 취소합니다.")
+    @ApiResponses(value = {
+            @ApiResponse(responseCode = "200", description = "처리 성공. 이미 끝난 결제는 현재 상태를 반환"),
+            @ApiResponse(responseCode = "401", description = "인증 필요"),
+            @ApiResponse(responseCode = "403", description = "본인 결제가 아님"),
+            @ApiResponse(responseCode = "409", description = "토스에서 승인됐거나 승인 결과를 확인 중인 결제")
+    })
+    public PaymentConfirmResponse fail(
+            @PathVariable UUID paymentId,
+            @RequestBody(required = false) PaymentFailRequest request
+    ) {
+        Long userId = (Long) SecurityContextHolder.getContext()
+                .getAuthentication()
+                .getPrincipal();
+        return paymentService.failByUser(
+                paymentId,
+                userId,
+                request == null ? null : request.code(),
+                request == null ? null : request.message());
+    }
+
     @PostMapping("/{paymentId}/exit-signal")
     @Operation(summary = "결제 화면 이탈 감지", description = "결제 화면 이탈 신호를 기록해 운영 추적에 활용합니다.")
     @ApiResponses(value = {
@@ -158,7 +181,7 @@ public class PaymentController {
             @ApiResponse(responseCode = "409", description = "상태 불일치 또는 중복 처리")
     })
     public PaymentConfirmResponse confirm(@RequestBody PaymentConfirmRequest request) {
-        return paymentService.confirm(request);
+        return paymentService.confirm(request.getPaymentKey(), request.getOrderId(), request.getAmount());
     }
 
 
@@ -169,7 +192,7 @@ public class PaymentController {
         @RequestParam String orderId,
         @RequestParam Long amount) {
 
-    paymentService.handleTossSuccess(paymentKey, orderId, amount);
+    paymentService.confirm(paymentKey, orderId, amount);
 
         URI redirect = URI.create(
             paymentSuccessRedirectUrl + "?paymentKey=" + paymentKey + "&orderId=" + orderId + "&amount=" + amount

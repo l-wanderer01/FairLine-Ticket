@@ -23,6 +23,8 @@ PG 결제 상태와 결제 이력은 이 서비스가 관리하고 실제 예약
 - 결제의 `CONFIRMED`와 예약의 `CONFIRMED`는 별도 상태입니다. 이벤트 전달이 지연되면 두 상태의 반영 시점이 다를 수 있습니다.
 - 웹훅 수신 이력과 중복 검사가 있으므로 승인 재요청·중복 웹훅·지연 웹훅을 구분해서 변경·검증합니다.
 - 기본 15초 간격으로 만료 대상을 스캔합니다. 만료 시간 경과와 실제 정리 실행 사이에는 차이가 있습니다.
+- 결제 상태는 토스의 승인 응답이나 결제 조회 결과로만 바꿉니다. 웹훅 본문의 상태는 사용하지 않으며, 조회에 실패하면 오류를 반환해 토스가 다시 보내게 합니다.
+- 제출된 결제를 만료·실패·취소하기 전에 토스 상태를 조회합니다. 승인된 결제는 확정하고, 조회할 수 없으면 `PAYING`을 유지한 채 다음 주기에 다시 확인합니다.
 - 결제 만료 뒤 들어온 승인 결과는 환불 필요 상태로 이어질 수 있습니다. UI 리다이렉트만으로 예매 성공을 판정하지 않습니다.
 - Toss 클라이언트 키는 프론트에, `TOSS_SECRET_KEY`는 서버에 주입합니다. 결제 운영 API는 `PAYMENT_OPS_API_TOKEN`을 사용합니다.
 
@@ -32,6 +34,7 @@ PG 결제 상태와 결제 이력은 이 서비스가 관리하고 실제 예약
 | --- | --- |
 | `POST /api/payments/create`, `GET /api/payments/{id}` | 결제 생성·조회 |
 | `POST /api/payments/{paymentId}/submit`, `POST /api/payments/confirm` | 제출·승인 |
+| `POST /api/payments/{paymentId}/fail`, `POST /api/payments/{paymentId}/cancel` | 토스 실패 화면 통지·사용자 취소 |
 | `/api/payments/toss/success`, `/api/payments/toss/fail`, `/api/payments/toss/webhook` | PG 결과·웹훅 |
 | `/api/payments/refunds/required`, `/api/payments/refunds/{paymentId}/request` | 환불 필요 건·요청 |
 | `/api/payments/history` | 사용자 결제 내역 |

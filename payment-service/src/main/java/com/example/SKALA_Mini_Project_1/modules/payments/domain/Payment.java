@@ -90,13 +90,14 @@ public class Payment {
                 Set.of(PaymentStatus.PAYING, PaymentStatus.CANCELED, PaymentStatus.EXPIRED));
 
         TRANSITION_MAP.put(PaymentStatus.PAYING,
-                Set.of(PaymentStatus.PAID, PaymentStatus.FAILED, PaymentStatus.CANCELED, PaymentStatus.EXPIRED));
+                Set.of(PaymentStatus.PENDING, PaymentStatus.PAID, PaymentStatus.FAILED, PaymentStatus.CANCELED,
+                        PaymentStatus.EXPIRED));
 
         TRANSITION_MAP.put(PaymentStatus.FAILED,
-                Set.of(PaymentStatus.PENDING));
+                Set.of(PaymentStatus.REFUND_REQUIRED));
 
         TRANSITION_MAP.put(PaymentStatus.CANCELED,
-                Set.of(PaymentStatus.PENDING));
+                Set.of(PaymentStatus.REFUND_REQUIRED));
 
         TRANSITION_MAP.put(PaymentStatus.PAID,
                 Set.of(PaymentStatus.CONFIRMED));
