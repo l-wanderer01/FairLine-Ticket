@@ -44,6 +44,7 @@ Redis는 만료되는 임시 소유권과 사용자별 선점 목록을, Postgre
 | `POST /api/seats/hold`, `DELETE /api/seats/hold` | 단일 선점·해제 |
 | `POST /api/seats/holds`, `POST /api/seats/leave` | 일괄 선점·화면 이탈 |
 | `POST /api/bookings`, `GET /api/bookings/{bookingId}` | 예약 생성·조회 |
+| `POST /api/bookings/{bookingId}/cancel` | 결제를 시작하지 않은 본인 예약 취소 |
 | `/internal/finalizations` | 확정·취소·만료 |
 | `/internal/ops/inbox`, `/internal/ops/reconciliations` | 이벤트·정합성 운영 |
 | `/internal/ops/seat-cleanups` | 정리 작업 요약(`/summary`), 실패 목록(`/failed-tasks`), 재시도(`/failed-tasks/{taskId}/retry`) |

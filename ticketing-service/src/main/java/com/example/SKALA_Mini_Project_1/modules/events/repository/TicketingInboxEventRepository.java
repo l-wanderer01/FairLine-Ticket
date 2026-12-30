@@ -11,6 +11,8 @@ import com.example.SKALA_Mini_Project_1.modules.events.domain.TicketingInboxEven
 public interface TicketingInboxEventRepository extends JpaRepository<TicketingInboxEvent, UUID> {
     Optional<TicketingInboxEvent> findByDedupeKey(String dedupeKey);
 
+    boolean existsByBookingIdAndEventType(UUID bookingId, String eventType);
+
     long countByStatus(String status);
 
     List<TicketingInboxEvent> findTop50ByOrderByLastSeenAtDesc();

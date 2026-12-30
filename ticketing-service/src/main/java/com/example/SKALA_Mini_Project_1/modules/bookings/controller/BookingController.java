@@ -4,6 +4,7 @@ import com.example.SKALA_Mini_Project_1.modules.bookings.dto.CreateBookingReques
 import com.example.SKALA_Mini_Project_1.modules.bookings.dto.CreateBookingResponse;
 import com.example.SKALA_Mini_Project_1.modules.bookings.dto.BookingDetailResponse;
 import com.example.SKALA_Mini_Project_1.modules.bookings.service.BookingService;
+import com.example.SKALA_Mini_Project_1.modules.finalization.service.TicketingFinalizationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -32,6 +33,7 @@ import java.util.UUID;
 public class BookingController {
 
     private final BookingService bookingService;
+    private final TicketingFinalizationService ticketingFinalizationService;
 
     @PostMapping
     @Operation(
@@ -82,5 +84,25 @@ public class BookingController {
                 .getAuthentication()
                 .getPrincipal();
         return ResponseEntity.ok(bookingService.getBookingDetail(userId, bookingId));
+    }
+
+    @PostMapping("/{bookingId}/cancel")
+    @Operation(
+            summary = "결제 전 예약 취소",
+            description = "결제를 시작하지 않고 화면을 나간 예약을 취소합니다. 결제가 시작된 예약은 결제 취소 API를 사용합니다."
+    )
+    @ApiResponses(value = {
+            @ApiResponse(responseCode = "204", description = "취소 성공 또는 이미 취소된 예약"),
+            @ApiResponse(responseCode = "401", description = "인증 필요"),
+            @ApiResponse(responseCode = "403", description = "본인 예약이 아님"),
+            @ApiResponse(responseCode = "404", description = "예약 정보 없음"),
+            @ApiResponse(responseCode = "409", description = "결제가 시작됐거나 확정된 예약")
+    })
+    public ResponseEntity<Void> cancelBooking(@PathVariable UUID bookingId) {
+        Long userId = (Long) SecurityContextHolder.getContext()
+                .getAuthentication()
+                .getPrincipal();
+        ticketingFinalizationService.cancelUnpaidBooking(bookingId, userId);
+        return ResponseEntity.noContent().build();
     }
 }
