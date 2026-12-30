@@ -10,6 +10,7 @@ const emit = defineEmits<{
 
 const loading = ref(true);
 const errorMessage = ref<string | null>(null);
+const pendingMessage = ref<string | null>(null);
 
 async function confirmPayment(paymentKey: string, orderId: string, amount: number) {
   const token = getToken();
@@ -30,15 +31,14 @@ async function confirmPayment(paymentKey: string, orderId: string, amount: numbe
   });
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new Error(text || `Confirm failed (${response.status})`);
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.message ?? `Confirm failed (${response.status})`);
   }
 
   return await response.json();
 }
 
 onMounted(async () => {
-  clearActivePaymentSession();
   const params = new URLSearchParams(window.location.search);
   const paymentKey = params.get("paymentKey") ?? "";
   const orderId = params.get("orderId") ?? "";
@@ -53,6 +53,13 @@ onMounted(async () => {
   try {
     const result = await confirmPayment(paymentKey, orderId, amount);
 
+    clearActivePaymentSession();
+    if (result.status !== "CONFIRMED") {
+      // 가상계좌: 입금이 확인되어야 예매가 확정된다.
+      pendingMessage.value = "입금이 확인되면 예매가 확정됩니다. 마이페이지에서 확인해주세요.";
+      loading.value = false;
+      return;
+    }
     // confirm 성공 → 완료 페이지 이동
     emit("navigate", `/concert/confirm?bookingId=${result.bookingId}`);
   } catch (error: any) {
@@ -74,6 +81,13 @@ onMounted(async () => {
       <h2 class="text-xl font-bold text-[#333]">결제 확인 중...</h2>
       <p class="mt-2 text-sm text-[#666]">
         잠시만 기다려주세요.
+      </p>
+    </div>
+
+    <div v-if="pendingMessage">
+      <h2 class="text-xl font-bold text-[#333]">입금 대기</h2>
+      <p class="mt-2 text-sm text-[#666]">
+        {{ pendingMessage }}
       </p>
     </div>
 
