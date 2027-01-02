@@ -115,6 +115,8 @@ public class TossPaymentsClient {
                     "Toss cancel failed: " + e.getStatusCode() + " " + e.getResponseBodyAsString(),
                     e
             );
+        } catch (RuntimeException e) {
+            throw new TossPaymentsException("Toss cancel got no answer: " + e.getMessage(), e);
         }
     }
 

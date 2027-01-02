@@ -6,12 +6,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentConfirmResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.TossWebhookRequest;
 import com.example.SKALA_Mini_Project_1.modules.payments.domain.Payment;
 import com.example.SKALA_Mini_Project_1.modules.payments.domain.PaymentStatus;
@@ -19,6 +21,7 @@ import com.example.SKALA_Mini_Project_1.modules.payments.exception.PaymentApprov
 import com.example.SKALA_Mini_Project_1.modules.payments.exception.TossPaymentsException;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.InternalBookingPaymentContextResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.TicketingBookingQueryClient;
+import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.TicketingFinalizationClient;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.toss.TossPayment;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.toss.TossPaymentsClient;
 import com.example.SKALA_Mini_Project_1.modules.payments.repository.PaymentEventRepository;
@@ -39,6 +42,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 /** Issues #64, #65, #67: the state of a submitted payment is decided by what Toss reports. */
@@ -52,6 +56,7 @@ class PaymentApprovalTest {
     @Mock PaymentEventRepository eventRepository;
     @Mock PaymentEventRecorder events;
     @Mock TicketingBookingQueryClient bookings;
+    @Mock TicketingFinalizationClient ticketing;
     @InjectMocks PaymentService service;
 
     final Payment payment = new Payment();
@@ -94,7 +99,7 @@ class PaymentApprovalTest {
 
     @Test
     void webhookWithAnotherAmountIsRejected() {
-        when(toss.findByOrderId("PAY_1")).thenReturn(Optional.of(new TossPayment("key", "PAY_1", "DONE", 1L)));
+        when(toss.findByOrderId("PAY_1")).thenReturn(Optional.of(new TossPayment("key", "PAY_1", "DONE", 1L, null)));
         assertThatThrownBy(this::webhook).isInstanceOf(IllegalStateException.class);
         assertStatus(PaymentStatus.PAYING);
     }
@@ -167,13 +172,67 @@ class PaymentApprovalTest {
         assertStatus(PaymentStatus.PAYING);
     }
 
+    // ---- virtual account
+
     @Test
-    void virtualAccountIsConfirmedByTheDeposit() {
-        when(toss.confirm("key", "PAY_1", 10000L)).thenReturn(payment("WAITING_FOR_DEPOSIT"));
-        assertThat(confirm()).isEqualTo("PAYING");
+    void virtualAccountExtendsTheBookingOnceAndIsConfirmedByTheDeposit() {
+        issueAccount();
+        assertStatus(PaymentStatus.PAYING);
+        OffsetDateTime dueAt = payment.getExpiredAt();
+        assertThat(dueAt).isBetween(OffsetDateTime.now().plusMinutes(29), OffsetDateTime.now().plusMinutes(30));
+
+        PaymentConfirmResponse again = service.confirm("key", "PAY_1", 10000L);
+        assertThat(again.getDeposit()).isEqualTo(new PaymentConfirmResponse.Deposit("88", "110123", 10000L, dueAt));
+        verify(ticketing, times(1)).extendBooking(payment, dueAt.plusMinutes(1));
+        verify(toss, times(1)).confirm(anyString(), anyString(), anyLong());
+
         tossReports("DONE");
         webhook();
         assertStatus(PaymentStatus.CONFIRMED);
+    }
+
+    @Test
+    void accountIsClosedIfTheBookingCannotBeExtended() {
+        when(toss.confirm("key", "PAY_1", 10000L)).thenReturn(payment("WAITING_FOR_DEPOSIT"));
+        doThrow(new IllegalStateException("ended")).when(ticketing).extendBooking(any(), any());
+        assertThatThrownBy(this::confirm).isInstanceOf(PaymentApprovalFoundException.class);
+        assertStatus(PaymentStatus.FAILED);
+        verify(toss).cancelFully(eq("key"), anyString(), anyString());
+    }
+
+    @Test
+    void accountIsClosedWhenTheDeadlinePassesOrTheBuyerCancels() {
+        issueAccount();
+        assertThat(service.confirmIfApproved(payment)).isFalse();
+        verify(toss, times(1)).cancelFully(eq("key"), anyString(), anyString());
+
+        service.cancelByUser(payment.getId(), USER, null);
+        assertStatus(PaymentStatus.CANCELED);
+        verify(toss, times(2)).cancelFully(eq("key"), anyString(), anyString());
+    }
+
+    @Test
+    void paymentIsKeptIfTheAccountCannotBeClosed() {
+        issueAccount();
+        doThrow(rejected()).when(toss).cancelFully(anyString(), anyString(), anyString());
+        assertThatThrownBy(() -> service.confirmIfApproved(payment)).isInstanceOf(TossPaymentsException.class);
+        assertThatThrownBy(() -> service.cancelByUser(payment.getId(), USER, null)).isInstanceOf(TossPaymentsException.class);
+        assertStatus(PaymentStatus.PAYING);
+    }
+
+    @Test
+    void issuedAccountIsNotReplacedByANewPayment() {
+        issueAccount();
+        assertThatThrownBy(this::create).isInstanceOf(IllegalStateException.class);
+        assertStatus(PaymentStatus.PAYING);
+        verify(toss, never()).cancelFully(anyString(), anyString(), anyString());
+    }
+
+    private void issueAccount() {
+        ReflectionTestUtils.setField(service, "depositMinutes", 30L);
+        when(toss.confirm("key", "PAY_1", 10000L)).thenReturn(payment("WAITING_FOR_DEPOSIT"));
+        assertThat(service.confirm("key", "PAY_1", 10000L).getDeposit().accountNumber()).isEqualTo("110123");
+        tossReports("WAITING_FOR_DEPOSIT");
     }
 
     // ---- failure page, cancellation, retry
@@ -259,7 +318,8 @@ class PaymentApprovalTest {
     }
 
     private static TossPayment payment(String status) {
-        return new TossPayment("key", "PAY_1", status, 10000L);
+        return new TossPayment("key", "PAY_1", status, 10000L,
+                "WAITING_FOR_DEPOSIT".equals(status) ? new TossPayment.VirtualAccount("88", "110123") : null);
     }
 
     private static TossPaymentsException unknown() {

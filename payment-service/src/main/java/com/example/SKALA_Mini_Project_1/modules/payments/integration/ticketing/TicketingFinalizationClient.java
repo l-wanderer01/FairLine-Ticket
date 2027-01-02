@@ -66,6 +66,16 @@ public class TicketingFinalizationClient {
         return post("/expire", request);
     }
 
+    /** Keeps the booking and its seats until {@code expiresAt}. Fails if the booking has already ended. */
+    public void extendBooking(Payment payment, OffsetDateTime expiresAt) {
+        restClient.post()
+                .uri(finalizationPath + "/extend")
+                .header(HEADER_NAME, internalApiToken)
+                .body(new InternalBookingExtendRequest(payment.getBookingId(), expiresAt))
+                .retrieve()
+                .toBodilessEntity();
+    }
+
     public InternalBookingFinalizationResponse finalizeBooking(
             Payment payment,
             TicketingFinalizationAction action,

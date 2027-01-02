@@ -53,7 +53,8 @@ public class PaymentScheduler {
             } catch (TossPaymentsException e) {
                 // Without an answer from Toss a submitted payment must not be treated as unpaid. Try again next time,
                 // and do not wait for the same timeout with every other submitted payment.
-                tossAvailable = false;
+                // A rejection is an answer about this payment only, e.g. the deposit came just before the account was closed.
+                tossAvailable &= e.isRejected();
                 log.warn("Skip expiring submitted payments: Toss state unknown. paymentId={}, reason={}", paymentId, e.getMessage());
             } catch (RuntimeException e) {
                 log.warn("Skip expiring payment. paymentId={}, reason={}", paymentId, e.getMessage());

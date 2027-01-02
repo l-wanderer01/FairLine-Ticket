@@ -24,6 +24,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 /** Issues #65, #66: one payment must not keep the others from expiring, and an approved one must not expire. */
 class PaymentSchedulerTest {
@@ -59,6 +60,14 @@ class PaymentSchedulerTest {
         scheduler.expireTimedOutPayments();
         verify(service, never()).confirmIfApproved(paying2);
         assertStatuses(PaymentStatus.PAYING, PaymentStatus.PAYING, PaymentStatus.EXPIRED);
+    }
+
+    @Test
+    void rejectionOfOnePaymentDoesNotStopTheOtherSubmittedPayments() {
+        when(service.confirmIfApproved(paying1)).thenThrow(new TossPaymentsException("rejected",
+                WebClientResponseException.create(400, "", null, null, null)));
+        scheduler.expireTimedOutPayments();
+        assertStatuses(PaymentStatus.PAYING, PaymentStatus.EXPIRED, PaymentStatus.EXPIRED);
     }
 
     @Test

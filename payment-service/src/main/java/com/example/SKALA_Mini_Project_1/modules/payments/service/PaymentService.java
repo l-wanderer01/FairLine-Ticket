@@ -3,6 +3,7 @@
 package com.example.SKALA_Mini_Project_1.modules.payments.service;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -22,6 +23,7 @@ import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.I
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.InternalBookingPaymentContextResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.InternalUserBookingIdsResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.TicketingBookingQueryClient;
+import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.TicketingFinalizationClient;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.toss.TossPayment;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.toss.TossPaymentsClient;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentCancelRequest;
@@ -58,6 +60,8 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class PaymentService {
     private static final String BOOKING_ENDED = "예약이 종료되었습니다. 좌석을 다시 선택해주세요.";
+    /** The booking outlives the deposit deadline by this time, so that a deposit made just before it is confirmed. */
+    private static final Duration DEPOSIT_PROCESSING_TIME = Duration.ofMinutes(1);
 
     private final PaymentRepository paymentRepository;
     private final TossPaymentsClient tossPaymentsClient;
@@ -65,6 +69,7 @@ public class PaymentService {
     private final PaymentEventRepository paymentEventRepository;
     private final PaymentEventRecorder paymentEventRecorder;
     private final TicketingBookingQueryClient ticketingBookingQueryClient;
+    private final TicketingFinalizationClient ticketingFinalizationClient;
     @Value("${payment.redirect.success-url:http://localhost:5173/payments/success}")
     private String paymentSuccessRedirectUrl;
     @Value("${payment.redirect.fail-url:http://localhost:5173/payments/fail}")
@@ -73,6 +78,8 @@ public class PaymentService {
     private long createExpireMinutes;
     @Value("${payment.expiration.paying-hard-deadline-minutes:10}")
     private long payingHardDeadlineMinutes;
+    @Value("${payment.expiration.deposit-minutes:30}")
+    private long depositMinutes;
     @Value("${payment.scheduler.expire.fixed-delay-ms:15000}")
     private long paymentExpireSchedulerDelayMs;
 
@@ -122,7 +129,11 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
 
                 if (status == PaymentStatus.PAYING) {
                     // The buyer closed the Toss window without paying and tries again.
-                    requireNotApproved(existing);
+                    TossPayment toss = requireNotApproved(existing);
+                    if (toss != null && toss.isWaitingForDeposit()) {
+                        // Toss does not accept the order id of an issued account for another payment.
+                        throw new IllegalStateException("이미 발급된 가상계좌가 있습니다. 입금하거나 결제를 취소해주세요.");
+                    }
                     resetToPending(existing);
                     paymentEventRecorder.record(
                             existing,
@@ -277,7 +288,7 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
         if (payment.getStatus() != PaymentStatus.PAYING) {
             return;
         }
-        requireNotApproved(payment);
+        closeVirtualAccount(requireNotApproved(payment));
         String failInfo = "FAILED"
                 + (code != null ? ("|" + code) : "")
                 + (message != null ? ("|" + message) : "");
@@ -311,12 +322,63 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
             throw new IllegalStateException("Amount mismatch");
         }
 
-        applyApproval(payment, approve(payment, paymentKey));
+        TossPayment toss = approve(payment, paymentKey);
+        if (toss.isWaitingForDeposit()) {
+            return waitForDeposit(payment, toss);
+        }
+        applyApproval(payment, toss);
         return toConfirmResponse(payment);
+    }
+
+    /**
+     * A virtual account is approved by the deposit, which Toss reports by webhook. Until then the booking stays HOLDING,
+     * and it is extended to the deposit deadline. Opening the page again returns the same account and deadline.
+     */
+    private PaymentConfirmResponse waitForDeposit(Payment payment, TossPayment toss) {
+        requireMatch(payment, toss);
+        if (!TossPayment.WAITING_FOR_DEPOSIT.equals(payment.getPgStatus())) {
+            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+            OffsetDateTime dueAt = now.plusMinutes(depositMinutes);
+            payment.setPgPaymentKey(toss.paymentKey());
+            payment.setPgStatus(toss.status());
+            payment.setUpdatedAt(now);
+            try {
+                ticketingFinalizationClient.extendBooking(payment, dueAt.plus(DEPOSIT_PROCESSING_TIME));
+            } catch (RuntimeException e) {
+                log.warn("Booking was not extended for the deposit. paymentId={}", payment.getId(), e);
+                closeVirtualAccount(toss);
+                fail(payment, "BOOKING_NOT_EXTENDED");
+                throw new PaymentApprovalFoundException("예약을 연장하지 못해 가상계좌를 취소했습니다. 좌석을 다시 선택해주세요.");
+            }
+            payment.setExpiredAt(dueAt);
+            payment.setHardDeadlineAt(dueAt);
+            paymentEventRecorder.record(payment, "VIRTUAL_ACCOUNT_ISSUED", payment.getStatus().name(),
+                    payment.getStatus().name(), null, payment.getPgOrderId());
+        }
+        TossPayment.VirtualAccount account = toss.virtualAccount();
+        return new PaymentConfirmResponse(payment.getId(), payment.getBookingId(), payment.getStatus().name(),
+                account == null ? null : new PaymentConfirmResponse.Deposit(
+                        account.bankCode(), account.accountNumber(), payment.getAmount(), payment.getExpiredAt()));
+    }
+
+    /**
+     * Ends an issued account, so that nothing can be paid into it after the booking has ended. Toss rejects this once
+     * the deposit has been made, because a refund needs the bank account of the buyer.
+     */
+    private void closeVirtualAccount(TossPayment toss) {
+        if (toss != null && toss.isWaitingForDeposit()) {
+            tossPaymentsClient.cancelFully(toss.paymentKey(), "입금 전 결제 종료", UUID.randomUUID().toString());
+        }
     }
 
     /** Asks Toss to approve the payment. If the answer is lost, reads the result from Toss instead. */
     private TossPayment approve(Payment payment, String paymentKey) {
+        if (TossPayment.WAITING_FOR_DEPOSIT.equals(payment.getPgStatus())) {
+            // The account was issued before: the buyer opened its page again.
+            return tossPaymentsClient.findByOrderId(payment.getPgOrderId())
+                    .filter(toss -> toss.isApproved() || toss.isWaitingForDeposit())
+                    .orElseThrow(() -> new IllegalStateException("입금 기한이 지났거나 취소된 결제입니다."));
+        }
         try {
             return tossPaymentsClient.confirm(paymentKey, payment.getPgOrderId(), payment.getAmount());
         } catch (TossPaymentsException confirmFailure) {
@@ -345,11 +407,13 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
     /**
      * Must be called before a submitted payment ends without an approval: the answer to an approval may have been lost.
      * If Toss has approved the payment, it is confirmed here and the caller's request is rejected.
+     *
+     * @return the payment at Toss, or null if there is none
      */
-    private void requireNotApproved(Payment payment) {
+    private TossPayment requireNotApproved(Payment payment) {
         TossPayment toss = tossPaymentsClient.findByOrderId(payment.getPgOrderId()).orElse(null);
         if (toss == null) {
-            return;
+            return null;
         }
         if (toss.isApproved()) {
             applyApproval(payment, toss);
@@ -358,6 +422,13 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
         if (toss.isInProgress() && payment.getPgPaymentKey() != null) {
             throw new PaymentApprovalFoundException("결제 승인 결과를 확인하고 있습니다. 잠시 후 마이페이지에서 확인해주세요.");
         }
+        return toss;
+    }
+
+    private void requireMatch(Payment payment, TossPayment toss) {
+        if (!payment.getPgOrderId().equals(toss.orderId()) || !payment.getAmount().equals(toss.totalAmount())) {
+            throw new IllegalStateException("Toss payment does not match. paymentId=" + payment.getId());
+        }
     }
 
     /**
@@ -365,17 +436,14 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
      * Whether the booking is still valid is decided by ticketing-service, which requests the refund if it is not.
      */
     private void applyApproval(Payment payment, TossPayment toss) {
-        if (!payment.getPgOrderId().equals(toss.orderId()) || !payment.getAmount().equals(toss.totalAmount())) {
-            throw new IllegalStateException("Toss payment does not match. paymentId=" + payment.getId());
+        requireMatch(payment, toss);
+        if (!toss.isApproved()) {
+            throw new IllegalStateException("Toss payment is not approved. paymentId=" + payment.getId());
         }
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
         payment.setPgPaymentKey(toss.paymentKey());
         payment.setPgStatus(toss.status());
         payment.setUpdatedAt(now);
-        if (!toss.isApproved()) {
-            // e.g. WAITING_FOR_DEPOSIT: a virtual account is approved by the deposit, which Toss reports by webhook.
-            return;
-        }
 
         switch (payment.getStatus()) {
             case PAYING -> {
@@ -426,7 +494,7 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
     }
 
     /**
-     * Called by the expiry scheduler, which holds the row lock.
+     * Called by the expiry scheduler, which holds the row lock. Closes the virtual account of an unpaid payment.
      *
      * @return whether Toss had approved the payment. It is then confirmed instead of expired.
      */
@@ -434,6 +502,7 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
     public boolean confirmIfApproved(Payment payment) {
         TossPayment toss = tossPaymentsClient.findByOrderId(payment.getPgOrderId()).orElse(null);
         if (toss == null || !toss.isApproved()) {
+            closeVirtualAccount(toss);
             return false;
         }
         applyApproval(payment, toss);
@@ -459,7 +528,7 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
             throw new IllegalStateException("User cancel is only allowed in PENDING/PAYING: " + payment.getStatus());
         }
         if (payment.getStatus() == PaymentStatus.PAYING) {
-            requireNotApproved(payment);
+            closeVirtualAccount(requireNotApproved(payment));
         }
 
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);

@@ -44,7 +44,7 @@ class TossPaymentsClientTest {
     @Test
     void readsPaymentByOrderId() {
         body = "{\"paymentKey\":\"key\",\"orderId\":\"PAY_1\",\"status\":\"DONE\",\"totalAmount\":10000,\"method\":\"카드\"}";
-        assertThat(client.findByOrderId("PAY_1")).contains(new TossPayment("key", "PAY_1", "DONE", 10000L));
+        assertThat(client.findByOrderId("PAY_1")).contains(new TossPayment("key", "PAY_1", "DONE", 10000L, null));
         assertThat(path).isEqualTo("/v1/payments/orders/PAY_1");
     }
 
