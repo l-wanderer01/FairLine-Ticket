@@ -288,7 +288,9 @@ const handlePayment = async () => {
         orderName,
         customerName,
         successUrl,
-        failUrl
+        failUrl,
+        // 입금 기한(30분)이 지나면 서버가 계좌를 닫는다. 닫지 못해도 1시간 뒤에는 토스가 입금을 받지 않는다.
+        virtualAccount: { validHours: 1 }
       });
       return;
     }
