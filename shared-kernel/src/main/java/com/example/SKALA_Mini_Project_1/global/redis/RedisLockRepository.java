@@ -124,6 +124,12 @@ public class RedisLockRepository {
             end
             return {1}
             """;
+    private static final String EXTEND_HOLD_SCRIPT = """
+            if redis.call('GET', KEYS[1]) == ARGV[1] then
+                return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+            end
+            return 0
+            """;
     // Compares the whole value (user and token). The hold set entry stays only if the same user has a newer hold
     // of the seat: a seat the user does not own must not be counted.
     private static final String RELEASE_HOLD_SCRIPT = OWNER_FUNCTION + """
@@ -293,6 +299,16 @@ public class RedisLockRepository {
         Long deleted = redisTemplate.execute(
                 script, List.of(key, holdSetKey), hold.value(), hold.userId(), String.valueOf(seatId));
         return deleted != null && deleted > 0;
+    }
+
+    /** Sets the remaining time of exactly this hold. Does nothing if it has ended or has been replaced. */
+    public boolean extendSeatHold(Long concertId, Long scheduleId, Long seatId, SeatHold hold, Duration ttl) {
+        Long extended = redisTemplate.execute(
+                new DefaultRedisScript<>(EXTEND_HOLD_SCRIPT, Long.class),
+                List.of(RedisKeyGenerator.seatLockKey(concertId, scheduleId, seatId)),
+                hold.value(),
+                String.valueOf(ttl.toMillis()));
+        return extended != null && extended > 0;
     }
 
     public record SeatLockInfo(String owner, Long ttlSeconds) {}

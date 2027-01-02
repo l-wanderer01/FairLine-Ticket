@@ -3,6 +3,7 @@
 package com.example.SKALA_Mini_Project_1.modules.payments.service;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Value;
 
@@ -21,10 +23,10 @@ import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.I
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.InternalBookingPaymentContextResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.InternalUserBookingIdsResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.TicketingBookingQueryClient;
-import com.example.SKALA_Mini_Project_1.modules.payments.integration.toss.TossConfirmResponse;
+import com.example.SKALA_Mini_Project_1.modules.payments.integration.ticketing.TicketingFinalizationClient;
+import com.example.SKALA_Mini_Project_1.modules.payments.integration.toss.TossPayment;
 import com.example.SKALA_Mini_Project_1.modules.payments.integration.toss.TossPaymentsClient;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentCancelRequest;
-import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentConfirmRequest;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentConfirmResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentCreateResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentExitSignalRequest;
@@ -39,6 +41,8 @@ import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.PaymentW
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.RefundCompletionResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.RefundStatusResponse;
 import com.example.SKALA_Mini_Project_1.modules.payments.controller.dto.TossWebhookRequest;
+import com.example.SKALA_Mini_Project_1.modules.payments.exception.PaymentApprovalFoundException;
+import com.example.SKALA_Mini_Project_1.modules.payments.exception.TossPaymentsException;
 import com.example.SKALA_Mini_Project_1.modules.payments.domain.Payment;
 import com.example.SKALA_Mini_Project_1.modules.payments.domain.PaymentStatus;
 import com.example.SKALA_Mini_Project_1.modules.payments.domain.Refund;
@@ -48,17 +52,24 @@ import com.example.SKALA_Mini_Project_1.modules.payments.repository.RefundReposi
 import org.springframework.security.access.AccessDeniedException;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class PaymentService {
+    private static final String BOOKING_ENDED = "예약이 종료되었습니다. 좌석을 다시 선택해주세요.";
+    /** The booking outlives the deposit deadline by this time, so that a deposit made just before it is confirmed. */
+    private static final Duration DEPOSIT_PROCESSING_TIME = Duration.ofMinutes(1);
+
     private final PaymentRepository paymentRepository;
     private final TossPaymentsClient tossPaymentsClient;
     private final RefundRepository refundRepository;
     private final PaymentEventRepository paymentEventRepository;
     private final PaymentEventRecorder paymentEventRecorder;
     private final TicketingBookingQueryClient ticketingBookingQueryClient;
+    private final TicketingFinalizationClient ticketingFinalizationClient;
     @Value("${payment.redirect.success-url:http://localhost:5173/payments/success}")
     private String paymentSuccessRedirectUrl;
     @Value("${payment.redirect.fail-url:http://localhost:5173/payments/fail}")
@@ -67,6 +78,8 @@ public class PaymentService {
     private long createExpireMinutes;
     @Value("${payment.expiration.paying-hard-deadline-minutes:10}")
     private long payingHardDeadlineMinutes;
+    @Value("${payment.expiration.deposit-minutes:30}")
+    private long depositMinutes;
     @Value("${payment.scheduler.expire.fixed-delay-ms:15000}")
     private long paymentExpireSchedulerDelayMs;
 
@@ -75,7 +88,7 @@ public class PaymentService {
      * 결제 생성: PENDING + expiredAt = now + 5분
      */
     // Create
-    @Transactional
+    @Transactional(noRollbackFor = PaymentApprovalFoundException.class)
 public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
     if (bookingId == null) {
         throw new IllegalArgumentException("bookingId is required");
@@ -88,6 +101,13 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
 
     if (!userId.equals(bookingContext.userId())) {
         throw new IllegalArgumentException("booking user mismatch");
+    }
+
+    // The end of a booking cannot be undone: a payment made now would only be refunded.
+    if (!"HOLDING".equalsIgnoreCase(bookingContext.status())
+            || bookingContext.expiresAt() == null
+            || !bookingContext.expiresAt().isAfter(OffsetDateTime.now(ZoneOffset.UTC))) {
+        throw new IllegalStateException(BOOKING_ENDED);
     }
 
     return paymentRepository.findByBookingIdForUpdate(bookingId)
@@ -103,6 +123,17 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
                 }
 
                 if (status == PaymentStatus.CANCELED || status == PaymentStatus.FAILED) {
+                    // The event that cancels the booking may not have been consumed yet.
+                    throw new IllegalStateException(BOOKING_ENDED);
+                }
+
+                if (status == PaymentStatus.PAYING) {
+                    // The buyer closed the Toss window without paying and tries again.
+                    TossPayment toss = requireNotApproved(existing);
+                    if (toss != null && toss.isWaitingForDeposit()) {
+                        // Toss does not accept the order id of an issued account for another payment.
+                        throw new IllegalStateException("이미 발급된 가상계좌가 있습니다. 입금하거나 결제를 취소해주세요.");
+                    }
                     resetToPending(existing);
                     paymentEventRecorder.record(
                             existing,
@@ -112,17 +143,12 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
                             "USER_RETRY",
                             existing.getPgOrderId()
                     );
-                    Payment saved = paymentRepository.save(existing);
                     return new PaymentCreateResponse(
-                            saved.getId(),
-                            saved.getStatus(),
-                            saved.getCreatedAt(),
-                            saved.getExpiredAt()
+                            existing.getId(),
+                            existing.getStatus(),
+                            existing.getCreatedAt(),
+                            existing.getExpiredAt()
                     );
-                }
-
-                if (status == PaymentStatus.PAYING) {
-                    throw new IllegalStateException("Payment is already in progress. Cancel the current payment before retrying.");
                 }
 
                 throw new IllegalStateException("Payment cannot be recreated from status: " + status);
@@ -241,194 +267,253 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
     );
     }
 
-    @Transactional
-    public void handleTossSuccess(String paymentKey, String orderId, Long amount) {
+    /** Toss sent the buyer back with a failure, or the approval failed. */
+    @Transactional(noRollbackFor = PaymentApprovalFoundException.class)
+    public PaymentConfirmResponse failByUser(UUID paymentId, Long userId, String code, String message) {
+        Payment payment = paymentRepository.findByIdForUpdate(paymentId)
+                .orElseThrow(() -> new EntityNotFoundException("Payment not found: " + paymentId));
+        ensureOwner(payment, userId);
+        failIfPaying(payment, code, message);
+        return toConfirmResponse(payment);
+    }
 
+    @Transactional(noRollbackFor = PaymentApprovalFoundException.class)
+    public void handleTossFail(String orderId, String code, String message) {
         Payment payment = paymentRepository.findByPgOrderIdForUpdate(orderId)
                 .orElseThrow(() -> new IllegalArgumentException("Payment not found: " + orderId));
-
-        if (payment.getAmount() == null || amount == null || !payment.getAmount().equals(amount)) {
-            throw new IllegalStateException("Amount mismatch");
-        }
-
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-
-        boolean isExpiredNow = (payment.getExpiredAt() != null && payment.getExpiredAt().isBefore(now))
-                || (payment.getHardDeadlineAt() != null && payment.getHardDeadlineAt().isBefore(now));
-        boolean isExpiredStatus = payment.getStatus() == PaymentStatus.EXPIRED;
-        boolean shouldMarkRefundRequired = isExpiredNow || isExpiredStatus;
-
-        try {
-            TossConfirmResponse tossResponse = tossPaymentsClient.confirm(paymentKey, orderId, amount);
-            payment.setPgPaymentKey(tossResponse.getPaymentKey());
-            payment.setPgStatus(tossResponse.getStatus());
-        } catch (com.example.SKALA_Mini_Project_1.modules.payments.exception.TossPaymentsException e) {
-            payment.setPgPaymentKey(paymentKey);
-            payment.setPgStatus(e.getMessage());
-            payment.setUpdatedAt(now);
-            paymentRepository.save(payment);
-            throw new IllegalStateException("Toss confirm failed", e);
-        } catch (Exception e) {
-            payment.setPgPaymentKey(paymentKey);
-            payment.setPgStatus("CONFIRM_EXCEPTION: " + e.getClass().getSimpleName());
-            payment.setUpdatedAt(now);
-            paymentRepository.save(payment);
-            throw new IllegalStateException("Toss confirm failed");
-        }
-
-        payment.setUpdatedAt(now);
-
-        if (shouldMarkRefundRequired) {
-            markRefundRequired(payment, now, orderId, isExpiredStatus ? "ALREADY_EXPIRED" : "EXPIRED_BEFORE_CONFIRM");
-        } else {
-            String from = payment.getStatus().name();
-            payment.changeStatus(PaymentStatus.PAID);
-            paymentEventRecorder.record(payment, "PAYMENT_PAID", from, payment.getStatus().name(), null, orderId);
-            payment.setCompletedAt(now);
-            confirmPayment(payment, now);
-        }
-
-        paymentRepository.save(payment);
+        failIfPaying(payment, code, message);
     }
 
-    @Transactional
-    public void handleTossFail(String orderId, String code, String message) {
+    private void failIfPaying(Payment payment, String code, String message) {
+        if (payment.getStatus() != PaymentStatus.PAYING) {
+            return;
+        }
+        closeVirtualAccount(requireNotApproved(payment));
+        String failInfo = "FAILED"
+                + (code != null ? ("|" + code) : "")
+                + (message != null ? ("|" + message) : "");
+        fail(payment, failInfo);
+    }
 
-    Payment payment = paymentRepository.findByPgOrderIdForUpdate(orderId)
-            .orElseThrow(() -> new IllegalArgumentException("Payment not found: " + orderId));
-
-    OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-
-    String failInfo = "FAILED"
-            + (code != null ? ("|" + code) : "")
-            + (message != null ? ("|" + message) : "");
-    payment.setPgStatus(failInfo);
-    payment.setUpdatedAt(now);
-
-    if (payment.getStatus() == PaymentStatus.PAYING) {
+    private void fail(Payment payment, String reason) {
         String from = payment.getStatus().name();
+        payment.setPgStatus(reason.length() <= 255 ? reason : reason.substring(0, 255));
+        payment.setUpdatedAt(OffsetDateTime.now(ZoneOffset.UTC));
         payment.changeStatus(PaymentStatus.FAILED);
-        paymentEventRecorder.record(payment, "PAYMENT_FAILED", from, payment.getStatus().name(), failInfo, orderId);
+        paymentEventRecorder.record(payment, "PAYMENT_FAILED", from, payment.getStatus().name(), reason, payment.getPgOrderId());
+        // ticketing-service Kafka consumer가 비동기로 booking을 취소한다
     }
 
-    paymentRepository.save(payment);
-    }
-
-    @Transactional
-    public PaymentConfirmResponse confirm(PaymentConfirmRequest request) {
-
-        Payment payment = paymentRepository.findByPgOrderIdForUpdate(request.getOrderId())
+    @Transactional(noRollbackFor = PaymentApprovalFoundException.class)
+    public PaymentConfirmResponse confirm(String paymentKey, String orderId, Long amount) {
+        Payment payment = paymentRepository.findByPgOrderIdForUpdate(orderId)
                 .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
-
-        if (payment.getStatus() == PaymentStatus.CONFIRMED) {
-            return new PaymentConfirmResponse(
-                    payment.getId(),
-                    payment.getBookingId(),
-                    payment.getStatus().name()
-            );
-        }
 
         if (payment.getStatus() == PaymentStatus.PAID) {
             confirmPayment(payment, OffsetDateTime.now(ZoneOffset.UTC));
-            return new PaymentConfirmResponse(
-                    payment.getId(),
-                    payment.getBookingId(),
-                    payment.getStatus().name()
-            );
         }
-
+        if (payment.getStatus() == PaymentStatus.CONFIRMED) {
+            return toConfirmResponse(payment);
+        }
         if (payment.getStatus() != PaymentStatus.PAYING) {
             throw new IllegalStateException("Invalid payment status: " + payment.getStatus());
         }
-
-        long dbAmount = payment.getAmount().longValue();
-        if (dbAmount != request.getAmount()) {
+        if (!payment.getAmount().equals(amount)) {
             throw new IllegalStateException("Amount mismatch");
         }
 
-        TossConfirmResponse tossResponse = tossPaymentsClient.confirm(
-                request.getPaymentKey(),
-                request.getOrderId(),
-                request.getAmount()
-        );
+        TossPayment toss = approve(payment, paymentKey);
+        if (toss.isWaitingForDeposit()) {
+            return waitForDeposit(payment, toss);
+        }
+        applyApproval(payment, toss);
+        return toConfirmResponse(payment);
+    }
 
-        payment.setPgPaymentKey(tossResponse.getPaymentKey());
-        payment.setPgStatus(tossResponse.getStatus());
+    /**
+     * A virtual account is approved by the deposit, which Toss reports by webhook. Until then the booking stays HOLDING,
+     * and it is extended to the deposit deadline. Opening the page again returns the same account and deadline.
+     */
+    private PaymentConfirmResponse waitForDeposit(Payment payment, TossPayment toss) {
+        requireMatch(payment, toss);
+        if (!TossPayment.WAITING_FOR_DEPOSIT.equals(payment.getPgStatus())) {
+            OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+            OffsetDateTime dueAt = now.plusMinutes(depositMinutes);
+            payment.setPgPaymentKey(toss.paymentKey());
+            payment.setPgStatus(toss.status());
+            payment.setUpdatedAt(now);
+            try {
+                ticketingFinalizationClient.extendBooking(payment, dueAt.plus(DEPOSIT_PROCESSING_TIME));
+            } catch (RuntimeException e) {
+                log.warn("Booking was not extended for the deposit. paymentId={}", payment.getId(), e);
+                closeVirtualAccount(toss);
+                fail(payment, "BOOKING_NOT_EXTENDED");
+                throw new PaymentApprovalFoundException("예약을 연장하지 못해 가상계좌를 취소했습니다. 좌석을 다시 선택해주세요.");
+            }
+            payment.setExpiredAt(dueAt);
+            payment.setHardDeadlineAt(dueAt);
+            paymentEventRecorder.record(payment, "VIRTUAL_ACCOUNT_ISSUED", payment.getStatus().name(),
+                    payment.getStatus().name(), null, payment.getPgOrderId());
+        }
+        TossPayment.VirtualAccount account = toss.virtualAccount();
+        return new PaymentConfirmResponse(payment.getId(), payment.getBookingId(), payment.getStatus().name(),
+                account == null ? null : new PaymentConfirmResponse.Deposit(
+                        account.bankCode(), account.accountNumber(), payment.getAmount(), payment.getExpiredAt()));
+    }
+
+    /**
+     * Ends an issued account, so that nothing can be paid into it after the booking has ended. Toss rejects this once
+     * the deposit has been made, because a refund needs the bank account of the buyer.
+     */
+    private void closeVirtualAccount(TossPayment toss) {
+        if (toss != null && toss.isWaitingForDeposit()) {
+            tossPaymentsClient.cancelFully(toss.paymentKey(), "입금 전 결제 종료", UUID.randomUUID().toString());
+        }
+    }
+
+    /** Asks Toss to approve the payment. If the answer is lost, reads the result from Toss instead. */
+    private TossPayment approve(Payment payment, String paymentKey) {
+        if (TossPayment.WAITING_FOR_DEPOSIT.equals(payment.getPgStatus())) {
+            // The account was issued before: the buyer opened its page again.
+            return tossPaymentsClient.findByOrderId(payment.getPgOrderId())
+                    .filter(toss -> toss.isApproved() || toss.isWaitingForDeposit())
+                    .orElseThrow(() -> new IllegalStateException("입금 기한이 지났거나 취소된 결제입니다."));
+        }
+        try {
+            return tossPaymentsClient.confirm(paymentKey, payment.getPgOrderId(), payment.getAmount());
+        } catch (TossPaymentsException confirmFailure) {
+            TossPayment found = null;
+            boolean known = false;
+            try {
+                found = tossPaymentsClient.findByOrderId(payment.getPgOrderId()).orElse(null);
+                known = true;
+            } catch (TossPaymentsException queryFailure) {
+                confirmFailure.addSuppressed(queryFailure);
+            }
+            if (found != null && (found.isApproved() || found.isWaitingForDeposit())) {
+                return found;
+            }
+            log.warn("Toss approval failed. paymentId={}", payment.getId(), confirmFailure);
+            if (known && (confirmFailure.isRejected() || (found != null && found.hasEnded()))) {
+                throw new IllegalStateException("결제가 승인되지 않았습니다.", confirmFailure);
+            }
+            // The payment stays PAYING. The key marks that Toss may still approve it: see requireNotApproved.
+            payment.setPgPaymentKey(paymentKey);
+            payment.setUpdatedAt(OffsetDateTime.now(ZoneOffset.UTC));
+            throw new PaymentApprovalFoundException("결제 승인 결과를 확인하고 있습니다. 잠시 후 마이페이지에서 확인해주세요.");
+        }
+    }
+
+    /**
+     * Must be called before a submitted payment ends without an approval: the answer to an approval may have been lost.
+     * If Toss has approved the payment, it is confirmed here and the caller's request is rejected.
+     *
+     * @return the payment at Toss, or null if there is none
+     */
+    private TossPayment requireNotApproved(Payment payment) {
+        TossPayment toss = tossPaymentsClient.findByOrderId(payment.getPgOrderId()).orElse(null);
+        if (toss == null) {
+            return null;
+        }
+        if (toss.isApproved()) {
+            applyApproval(payment, toss);
+            throw new PaymentApprovalFoundException("이미 승인된 결제입니다. 마이페이지에서 예매 내역을 확인해주세요.");
+        }
+        if (toss.isInProgress() && payment.getPgPaymentKey() != null) {
+            throw new PaymentApprovalFoundException("결제 승인 결과를 확인하고 있습니다. 잠시 후 마이페이지에서 확인해주세요.");
+        }
+        return toss;
+    }
+
+    private void requireMatch(Payment payment, TossPayment toss) {
+        if (!payment.getPgOrderId().equals(toss.orderId()) || !payment.getAmount().equals(toss.totalAmount())) {
+            throw new IllegalStateException("Toss payment does not match. paymentId=" + payment.getId());
+        }
+    }
+
+    /**
+     * Applies an approval reported by Toss, never by a caller. A payment that had already ended is refunded.
+     * Whether the booking is still valid is decided by ticketing-service, which requests the refund if it is not.
+     */
+    private void applyApproval(Payment payment, TossPayment toss) {
+        requireMatch(payment, toss);
+        if (!toss.isApproved()) {
+            throw new IllegalStateException("Toss payment is not approved. paymentId=" + payment.getId());
+        }
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        payment.setCompletedAt(now);
+        payment.setPgPaymentKey(toss.paymentKey());
+        payment.setPgStatus(toss.status());
         payment.setUpdatedAt(now);
 
-        String from = payment.getStatus().name();
-        payment.changeStatus(PaymentStatus.PAID);
-        paymentEventRecorder.record(payment, "PAYMENT_PAID", from, payment.getStatus().name(), null, request.getOrderId());
-        confirmPayment(payment, now);
-
-        return new PaymentConfirmResponse(
-                payment.getId(),
-                payment.getBookingId(),
-                payment.getStatus().name()
-        );
+        switch (payment.getStatus()) {
+            case PAYING -> {
+                String from = payment.getStatus().name();
+                payment.changeStatus(PaymentStatus.PAID);
+                payment.setCompletedAt(now);
+                paymentEventRecorder.record(payment, "PAYMENT_PAID", from, payment.getStatus().name(), null, payment.getPgOrderId());
+                confirmPayment(payment, now);
+            }
+            case PAID -> confirmPayment(payment, now);
+            case FAILED, CANCELED, EXPIRED -> {
+                String from = payment.getStatus().name();
+                payment.changeStatus(PaymentStatus.REFUND_REQUIRED);
+                paymentEventRecorder.record(payment, "REFUND_REQUIRED_MARKED", from, payment.getStatus().name(),
+                        "LATE_DONE_AFTER_" + from, payment.getPgOrderId());
+            }
+            default -> {
+                // Already applied.
+            }
+        }
     }
 
     @Transactional
     public void handleWebhook(TossWebhookRequest request) {
-
-        Payment payment = paymentRepository.findByPgOrderIdForUpdate(request.getOrderId())
+        String orderId = request.resolveOrderId();
+        if (orderId == null || orderId.isBlank()) {
+            throw new IllegalArgumentException("orderId is required");
+        }
+        Payment payment = paymentRepository.findByPgOrderIdForUpdate(orderId)
                 .orElseThrow(() -> new IllegalArgumentException("Payment not found"));
 
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-        payment.setPgPaymentKey(request.getPaymentKey());
-        payment.setPgStatus(request.getStatus());
-        payment.setUpdatedAt(now);
-        String statusUpper = String.valueOf(request.getStatus()).toUpperCase();
-        String webhookType = "WEBHOOK_" + statusUpper + "_RECEIVED";
-        String webhookEventId = (request.getPaymentKey() == null || request.getPaymentKey().isBlank())
-                ? request.getOrderId()
-                : statusUpper + "|" + request.getPaymentKey();
+        // If the query fails, the webhook fails too and Toss sends it again.
+        TossPayment toss = tossPaymentsClient.findByOrderId(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Payment not found at Toss"));
 
-        if (webhookEventId != null
-                && paymentEventRepository.existsByPaymentIdAndEventTypeAndPgEventId(
-                        payment.getId(), webhookType, webhookEventId)) {
-            return;
+        String webhookType = "WEBHOOK_" + toss.status() + "_RECEIVED";
+        String webhookEventId = toss.status() + "|" + toss.paymentKey();
+        if (!paymentEventRepository.existsByPaymentIdAndEventTypeAndPgEventId(payment.getId(), webhookType, webhookEventId)) {
+            String currentStatus = payment.getStatus().name();
+            paymentEventRecorder.record(payment, webhookType, currentStatus, currentStatus, null, webhookEventId);
         }
 
-        String currentStatus = payment.getStatus() == null ? null : payment.getStatus().name();
-        paymentEventRecorder.record(payment, webhookType, currentStatus, currentStatus, null, webhookEventId);
-
-        if (payment.getStatus() == PaymentStatus.CONFIRMED) {
-            return;
-        }
-
-        if ("DONE".equalsIgnoreCase(request.getStatus())) {
-            if (payment.getStatus() == PaymentStatus.EXPIRED) {
-                markRefundRequired(payment, now, request.getOrderId(), "LATE_DONE_AFTER_EXPIRED");
-                return;
-            }
-
-            if (payment.getStatus() == PaymentStatus.PAYING) {
-                String from = payment.getStatus().name();
-                payment.changeStatus(PaymentStatus.PAID);
-                paymentEventRecorder.record(payment, "PAYMENT_PAID", from, payment.getStatus().name(), null, request.getOrderId());
-                payment.setCompletedAt(now);
-            }
-
-            if (payment.getStatus() == PaymentStatus.PAID) {
-                confirmPayment(payment, now);
-            }
-
-        } else if ("CANCELED".equalsIgnoreCase(request.getStatus())
-                || "FAILED".equalsIgnoreCase(request.getStatus())) {
-            if (payment.getStatus() == PaymentStatus.PAYING
-                    || payment.getStatus() == PaymentStatus.PENDING) {
-                String from = payment.getStatus().name();
-                payment.changeStatus(PaymentStatus.FAILED);
-                paymentEventRecorder.record(payment, "PAYMENT_FAILED", from, payment.getStatus().name(), request.getStatus(), request.getOrderId());
-                // ticketing-service Kafka consumer가 비동기로 booking을 취소한다
-            }
+        if (toss.isApproved()) {
+            applyApproval(payment, toss);
+        } else if (toss.hasEnded() && payment.getStatus() == PaymentStatus.PAYING) {
+            fail(payment, toss.status());
         }
     }
 
-    @Transactional
+    /**
+     * Called by the expiry scheduler, which holds the row lock. Closes the virtual account of an unpaid payment.
+     *
+     * @return whether Toss had approved the payment. It is then confirmed instead of expired.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean confirmIfApproved(Payment payment) {
+        TossPayment toss = tossPaymentsClient.findByOrderId(payment.getPgOrderId()).orElse(null);
+        if (toss == null || !toss.isApproved()) {
+            closeVirtualAccount(toss);
+            return false;
+        }
+        applyApproval(payment, toss);
+        return true;
+    }
+
+    private PaymentConfirmResponse toConfirmResponse(Payment payment) {
+        return new PaymentConfirmResponse(payment.getId(), payment.getBookingId(), payment.getStatus().name());
+    }
+
+    @Transactional(noRollbackFor = PaymentApprovalFoundException.class)
     public PaymentConfirmResponse cancelByUser(UUID paymentId, Long userId, PaymentCancelRequest request) {
         Payment payment = paymentRepository.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new EntityNotFoundException("Payment not found: " + paymentId));
@@ -441,6 +526,9 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
         if (payment.getStatus() != PaymentStatus.PENDING
                 && payment.getStatus() != PaymentStatus.PAYING) {
             throw new IllegalStateException("User cancel is only allowed in PENDING/PAYING: " + payment.getStatus());
+        }
+        if (payment.getStatus() == PaymentStatus.PAYING) {
+            closeVirtualAccount(requireNotApproved(payment));
         }
 
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
@@ -536,19 +624,6 @@ public PaymentCreateResponse createPayment(UUID bookingId, Long userId) {
                 ),
                 payment.getPgOrderId()
         );
-    }
-
-    private void markRefundRequired(Payment payment, OffsetDateTime now, String orderId, String reason) {
-        String reasonInfo = reason == null ? null : reason;
-        if (payment.getStatus() != PaymentStatus.EXPIRED) {
-            String from = payment.getStatus().name();
-            payment.changeStatus(PaymentStatus.EXPIRED);
-            paymentEventRecorder.record(payment, "PAYMENT_EXPIRED", from, payment.getStatus().name(), reasonInfo, orderId);
-        }
-        String from = payment.getStatus().name();
-        payment.changeStatus(PaymentStatus.REFUND_REQUIRED);
-        paymentEventRecorder.record(payment, "REFUND_REQUIRED_MARKED", from, payment.getStatus().name(), reasonInfo, orderId);
-        payment.setUpdatedAt(now);
     }
 
     private void confirmPayment(Payment payment, OffsetDateTime now) {

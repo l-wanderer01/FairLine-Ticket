@@ -201,7 +201,12 @@ const handlePaymentExit = async (reasonCode: string, source: string, keepalive =
     }
   }
 
-  await leaveSeatOnExit();
+  // 결제를 만들기 전에 나가면 결제 취소로 예약이 정리되지 않으므로 예약을 직접 취소한다.
+  const cancelBooking = !paymentId && token && props.bookingData.bookingId
+    ? apiRequest(`/api/bookings/${props.bookingData.bookingId}/cancel`, { method: 'POST', token, keepalive })
+        .catch((error) => console.warn('[PaymentScreen] booking cancel best-effort failed', error))
+    : null;
+  await Promise.all([cancelBooking, leaveSeatOnExit()]);
 };
 
 const updateAllFlag = () => {
@@ -254,22 +259,7 @@ const handlePayment = async () => {
       return;
     }
 
-    const currentSession = getActivePaymentSession();
-    const currentPaymentId =
-      currentSession?.bookingId === bookingId
-        ? (activePaymentId.value ?? currentSession.paymentId)
-        : null;
-    if (currentPaymentId) {
-      try {
-        await cancelPayment(currentPaymentId, token, buildExitPayload('PAYMENT_METHOD_CHANGED', 'PAYMENT_RETRY_BEFORE_SUBMIT'));
-      } catch (error) {
-        console.warn('[PaymentScreen] existing payment cancel failed before retry', error);
-      } finally {
-        clearActivePaymentSession();
-        activePaymentId.value = null;
-      }
-    }
-
+    // 결제창을 닫고 다시 시도하면 서버가 진행 중이던 결제를 다시 연다. 취소하면 예약까지 취소된다.
     const created = await createPayment({ bookingId, userId: authUser.userId }, token);
     activePaymentId.value = created.paymentId;
     setActivePaymentSession({
@@ -298,7 +288,9 @@ const handlePayment = async () => {
         orderName,
         customerName,
         successUrl,
-        failUrl
+        failUrl,
+        // 입금 기한(30분)이 지나면 서버가 계좌를 닫는다. 닫지 못해도 1시간 뒤에는 토스가 입금을 받지 않는다.
+        virtualAccount: { validHours: 1 }
       });
       return;
     }

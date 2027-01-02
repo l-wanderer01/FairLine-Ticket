@@ -28,6 +28,18 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
     @Query("select b from Booking b where b.id = :id")
     Optional<Booking> findByIdForUpdate(@Param("id") UUID id);
 
+    @Query(
+            value = """
+                    SELECT id
+                    FROM ticketing.bookings
+                    WHERE status = 'HOLDING' AND expires_at <= :now
+                    ORDER BY expires_at
+                    LIMIT :maxCount
+                    """,
+            nativeQuery = true
+    )
+    List<UUID> findExpiredHoldingIds(@Param("now") OffsetDateTime now, @Param("maxCount") int maxCount);
+
     interface BookingConcertInfo {
         String getConcertTitle();
         String getConcertVenue();

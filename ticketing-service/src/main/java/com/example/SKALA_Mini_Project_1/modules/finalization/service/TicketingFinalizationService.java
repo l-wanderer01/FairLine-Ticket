@@ -1,8 +1,12 @@
 package com.example.SKALA_Mini_Project_1.modules.finalization.service;
 
+import com.example.SKALA_Mini_Project_1.global.redis.RedisLockRepository;
+import com.example.SKALA_Mini_Project_1.global.redis.RedisLockRepository.SeatHold;
 import com.example.SKALA_Mini_Project_1.modules.bookings.domain.Booking;
+import com.example.SKALA_Mini_Project_1.modules.bookings.domain.BookingItem;
 import com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingItemRepository;
 import com.example.SKALA_Mini_Project_1.modules.bookings.repository.BookingRepository;
+import com.example.SKALA_Mini_Project_1.modules.events.repository.TicketingInboxEventRepository;
 import com.example.SKALA_Mini_Project_1.modules.events.service.TicketingOutboxRecorder;
 import com.example.SKALA_Mini_Project_1.modules.fanscore.FanScoreService;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingCancelRequest;
@@ -16,9 +20,12 @@ import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -40,6 +47,8 @@ public class TicketingFinalizationService {
     private final FanScoreService fanScoreService;
     private final ReconciliationTaskService reconciliationTaskService;
     private final TicketingOutboxRecorder ticketingOutboxRecorder;
+    private final TicketingInboxEventRepository ticketingInboxEventRepository;
+    private final RedisLockRepository redisLockRepository;
 
     @Transactional
     public InternalBookingFinalizationResponse confirmBooking(InternalBookingConfirmRequest request) {
@@ -200,6 +209,61 @@ public class TicketingFinalizationService {
             ticketingOutboxRecorder.record("booking.expired", request.bookingId(), request.paymentId(), null, expiredAt);
         }
         return result;
+    }
+
+    /**
+     * Keeps a valid booking until the given time, while the payment waits for the deposit to a virtual account.
+     * The booking row alone protects the seats. The Redis holds are extended so that others see the seats as taken.
+     */
+    @Transactional
+    public void extendBooking(UUID bookingId, OffsetDateTime expiresAt) {
+        Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+                .orElseThrow(() -> new EntityNotFoundException("예약 정보를 찾을 수 없습니다."));
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        if (!BOOKING_STATUS_HOLDING.equalsIgnoreCase(booking.getStatus())
+                || booking.getExpiresAt() == null
+                || !booking.getExpiresAt().isAfter(now)) {
+            throw new IllegalStateException("이미 끝난 예약은 연장할 수 없습니다.");
+        }
+        if (expiresAt.isAfter(booking.getExpiresAt())) {
+            booking.setExpiresAt(expiresAt);
+        }
+        BookingContext context = loadContext(booking);
+        try {
+            for (BookingItem item : bookingItemRepository.findByBookingId(bookingId)) {
+                redisLockRepository.extendSeatHold(
+                        context.concertId(),
+                        booking.getScheduleId(),
+                        item.getSeatId(),
+                        new SeatHold(String.valueOf(booking.getUserId()), item.getHoldToken()),
+                        Duration.between(now, booking.getExpiresAt()));
+            }
+        } catch (DataAccessException e) {
+            log.warn("Seat holds were not extended. bookingId={}", bookingId, e);
+        }
+    }
+
+    /**
+     * The user left before starting a payment. Without this, the seats stay unavailable to others until the booking
+     * expires, although their Redis holds are released.
+     */
+    @Transactional
+    public void cancelUnpaidBooking(UUID bookingId, Long userId) {
+        Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+                .orElseThrow(() -> new EntityNotFoundException("예약 정보를 찾을 수 없습니다."));
+        if (!booking.getUserId().equals(userId)) {
+            throw new AccessDeniedException("본인 예약만 취소할 수 있습니다.");
+        }
+        if (BOOKING_STATUS_CANCELED.equalsIgnoreCase(booking.getStatus())) {
+            return;
+        }
+        // The payment event arrives with a delay. If it is not here yet, the booking is canceled and the payment,
+        // if it is approved, is refunded like any other payment of a canceled booking.
+        if (!BOOKING_STATUS_HOLDING.equalsIgnoreCase(booking.getStatus())
+                || ticketingInboxEventRepository.existsByBookingIdAndEventType(bookingId, "PAYMENT_CREATED")) {
+            throw new IllegalStateException("결제가 시작된 예약은 결제 취소로 끝내야 합니다.");
+        }
+        cancelBooking(new InternalBookingCancelRequest(null, null, "LEFT_BEFORE_PAYMENT", null, bookingId));
     }
 
     /**

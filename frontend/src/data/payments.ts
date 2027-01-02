@@ -1,4 +1,4 @@
-import { buildApiUrl } from "../services/api";
+import { ApiError, buildApiUrl } from "../services/api";
 
 export type PaymentCreateRequest = {
   bookingId: string;
@@ -117,5 +117,21 @@ export async function sendPaymentExitSignal(
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(text || `payment exit signal failed (${res.status})`);
+  }
+}
+
+export async function failPayment(paymentId: string, token: string, code: string, message: string): Promise<void> {
+  const res = await fetch(buildApiUrl(`/api/payments/${paymentId}/fail`), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({ code, message })
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(body?.message ?? `fail payment failed (${res.status})`, res.status);
   }
 }
