@@ -3,6 +3,7 @@ package com.example.SKALA_Mini_Project_1.modules.finalization.controller;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingCancelRequest;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingConfirmRequest;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingExpireRequest;
+import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingExtendRequest;
 import com.example.SKALA_Mini_Project_1.modules.finalization.dto.InternalBookingFinalizationResponse;
 import com.example.SKALA_Mini_Project_1.modules.events.service.TicketingInboxEventService;
 import com.example.SKALA_Mini_Project_1.modules.finalization.service.InternalApiGuard;
@@ -71,5 +72,15 @@ public class InternalTicketingFinalizationController {
                 null
         );
         return ResponseEntity.ok(ticketingFinalizationService.expireBooking(request));
+    }
+
+    @PostMapping("/extend")
+    public ResponseEntity<Void> extendBooking(
+            @RequestHeader(InternalApiGuard.HEADER_NAME) String apiKey,
+            @Valid @RequestBody InternalBookingExtendRequest request
+    ) {
+        internalApiGuard.validate(apiKey);
+        ticketingFinalizationService.extendBooking(request.bookingId(), request.expiresAt());
+        return ResponseEntity.noContent().build();
     }
 }
